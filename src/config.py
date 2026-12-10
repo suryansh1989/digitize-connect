@@ -37,7 +37,7 @@ class Settings:
 
         return cls(
             host=os.getenv("MCP_HOST", "0.0.0.0"),
-            port=_int("MCP_PORT", "8000"),
+            port=_int("MCP_PORT", "8080"),
 
         )
 
