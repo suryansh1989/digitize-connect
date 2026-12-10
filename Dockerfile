@@ -11,6 +11,11 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' \
     apt-get install -y --no-install-recommends ca-certificates curl && \
     rm -rf /var/lib/apt/lists/*
 
+# Corporate TLS proxy: place .crt files in extra-ca-certs/ before build,
+# or mount them at runtime and set EXTRA_CA_CERTS=/path/to/cert.crt.
+COPY extra-ca-certs/ /usr/local/share/ca-certificates/extra/
+RUN update-ca-certificates 2>/dev/null || true
+
 WORKDIR /app
 
 COPY requirements.txt .
