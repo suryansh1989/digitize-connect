@@ -968,6 +968,670 @@ class RfiIngestingService:
             "verify the identifier or list resources first."
         )
 
+    # --- Ingestion pipeline: embeddings + search indexing ---
+
+    async def test_ingestion_connection(
+        self,
+        apim_endpoint: str,
+        apim_subscription_key: str,
+        entra_tenant_id: str,
+        entra_client_id: str,
+        entra_client_secret: str,
+        search_endpoint: str,
+        search_api_key: str,
+        embedding_deployment: str = "text-embedding-ada-002",
+        search_index_name: str = "rfi-articles",
+        embedding_api_version: str = "2024-02-01",
+        search_api_version: str = "2024-07-01",
+        timeout_seconds: int = 30,
+    ) -> dict[str, Any]:
+        """Validate APIM Azure OpenAI embeddings and Azure AI Search connectivity."""
+        timeout = self._clamp_int(timeout_seconds, 1, 120, 30)
+        endpoint = self._normalize_endpoint(apim_endpoint)
+        sub_key = self._require_non_empty(
+            apim_subscription_key, "APIM subscription key is required."
+        )
+        deployment = self._require_non_empty(
+            embedding_deployment, "Embedding deployment is required."
+        )
+        embed_api = self._require_non_empty(
+            embedding_api_version, "Embedding API version is required."
+        )
+        s_endpoint = self._normalize_endpoint(search_endpoint)
+        s_key = self._require_non_empty(search_api_key, "Search API key is required.")
+        index = self._require_non_empty(
+            search_index_name, "Search index name is required."
+        )
+        s_api = self._require_non_empty(
+            search_api_version, "Search API version is required."
+        )
+
+        entra_check: dict[str, Any] = {}
+        token: str | None = None
+        try:
+            token = await self._get_entra_token(
+                entra_tenant_id, entra_client_id, entra_client_secret, timeout,
+            )
+            entra_check = {"reachable": True, "token_acquired": True}
+        except Exception as exc:
+            entra_check = {"reachable": False, "error": str(exc)}
+
+        embed_check: dict[str, Any] = {}
+        if token:
+            try:
+                url = (
+                    f"{endpoint}/openai/deployments/{deployment}/embeddings"
+                    f"?api-version={embed_api}"
+                )
+                headers = {
+                    "Authorization": f"Bearer {token}",
+                    "Ocp-Apim-Subscription-Key": sub_key,
+                    "Content-Type": "application/json",
+                }
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(
+                        url, headers=headers, json={"input": ["connectivity test"]},
+                    )
+                if response.status_code == 200:
+                    data = response.json()
+                    items = data.get("data", [])
+                    dims = len(items[0].get("embedding", [])) if items else 0
+                    embed_check = {
+                        "reachable": True,
+                        "http_status": 200,
+                        "model": data.get("model", deployment),
+                        "dimensions": dims,
+                    }
+                else:
+                    embed_check = {
+                        "reachable": False, "http_status": response.status_code,
+                    }
+            except Exception as exc:
+                embed_check = {"reachable": False, "error": str(exc)}
+        else:
+            embed_check = {"reachable": False, "error": "Entra token not available."}
+
+        search_check: dict[str, Any] = {}
+        try:
+            url = f"{s_endpoint}/indexes/{index}?api-version={s_api}"
+            headers = {"api-key": s_key, "Accept": "application/json"}
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.get(url, headers=headers)
+            if response.status_code == 200:
+                index_def = response.json()
+                fields = {f["name"]: f for f in index_def.get("fields", [])}
+                vec = fields.get("content_vector", {})
+                search_check = compact({
+                    "reachable": True,
+                    "http_status": 200,
+                    "index_name": index,
+                    "field_count": len(fields),
+                    "has_vector_field": "content_vector" in fields,
+                    "vector_dimensions": vec.get("vectorSearchDimensions"),
+                    "fields": list(fields.keys()),
+                })
+            elif response.status_code == 404:
+                search_check = {
+                    "reachable": True,
+                    "http_status": 404,
+                    "error": f"Index '{index}' not found.",
+                }
+            else:
+                search_check = {
+                    "reachable": False, "http_status": response.status_code,
+                }
+        except Exception as exc:
+            search_check = {"reachable": False, "error": str(exc)}
+
+        all_ok = (
+            entra_check.get("reachable") is True
+            and embed_check.get("reachable") is True
+            and search_check.get("reachable") is True
+        )
+        return compact({
+            "service": "rfi-ingestion-pipeline",
+            "entra_auth": entra_check,
+            "embeddings": embed_check,
+            "search": search_check,
+            "all_ok": all_ok,
+        })
+
+    async def generate_embeddings(
+        self,
+        apim_endpoint: str,
+        apim_subscription_key: str,
+        entra_tenant_id: str,
+        entra_client_id: str,
+        entra_client_secret: str,
+        texts: list[str],
+        embedding_deployment: str = "text-embedding-ada-002",
+        embedding_api_version: str = "2024-02-01",
+        expected_dimensions: int = 1536,
+        batch_size: int = 16,
+        timeout_seconds: int = 60,
+    ) -> dict[str, Any]:
+        """Generate vector embeddings via APIM Azure OpenAI."""
+        if not texts:
+            raise ValueError("At least one text string is required for embedding.")
+
+        endpoint = self._normalize_endpoint(apim_endpoint)
+        sub_key = self._require_non_empty(
+            apim_subscription_key, "APIM subscription key is required.",
+        )
+        deployment = self._require_non_empty(
+            embedding_deployment, "Embedding deployment is required.",
+        )
+        api_ver = self._require_non_empty(
+            embedding_api_version, "Embedding API version is required.",
+        )
+        bounded_batch = self._clamp_int(batch_size, 1, 100, 16)
+        timeout = self._clamp_int(timeout_seconds, 1, 300, 60)
+        expected_dims = self._clamp_int(expected_dimensions, 1, 10_000, 1536)
+
+        token = await self._get_entra_token(
+            entra_tenant_id, entra_client_id, entra_client_secret, timeout,
+        )
+
+        url = (
+            f"{endpoint}/openai/deployments/{deployment}/embeddings"
+            f"?api-version={api_ver}"
+        )
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Ocp-Apim-Subscription-Key": sub_key,
+            "Content-Type": "application/json",
+        }
+
+        all_embeddings: list[list[float]] = []
+        model_name = deployment
+
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for start in range(0, len(texts), bounded_batch):
+                batch_texts = [
+                    t if t.strip() else " "
+                    for t in texts[start : start + bounded_batch]
+                ]
+                response = await self._request_with_retry(
+                    client=client,
+                    method="POST",
+                    url=url,
+                    headers=headers,
+                    json_body={"input": batch_texts},
+                )
+                if response.status_code != 200:
+                    self._raise_for_embedding_response(response)
+
+                data = self._json_response(response)
+                model_name = data.get("model", deployment)
+                batch_items = sorted(
+                    data.get("data", []), key=lambda x: x.get("index", 0),
+                )
+                for item in batch_items:
+                    vec = item.get("embedding", [])
+                    if len(vec) != expected_dims:
+                        raise ValueError(
+                            f"Embedding dimension mismatch: got {len(vec)}, "
+                            f"expected {expected_dims}. Verify deployment "
+                            f"'{deployment}' matches expected_dimensions."
+                        )
+                    all_embeddings.append(vec)
+
+        if len(all_embeddings) != len(texts):
+            raise RuntimeError(
+                f"Embedding count mismatch: got {len(all_embeddings)} for "
+                f"{len(texts)} texts."
+            )
+
+        return compact({
+            "model": model_name,
+            "dimensions": expected_dims,
+            "count": len(all_embeddings),
+            "embeddings": all_embeddings,
+        })
+
+    async def index_document(
+        self,
+        search_endpoint: str,
+        search_api_key: str,
+        documents: list[dict[str, Any]],
+        search_index_name: str = "rfi-articles",
+        search_api_version: str = "2024-07-01",
+        batch_size: int = 100,
+        timeout_seconds: int = 60,
+    ) -> dict[str, Any]:
+        """Index documents with embeddings into Azure AI Search."""
+        if not documents:
+            raise ValueError("At least one document is required for indexing.")
+
+        s_endpoint = self._normalize_endpoint(search_endpoint)
+        s_key = self._require_non_empty(
+            search_api_key, "Search API key is required.",
+        )
+        index = self._require_non_empty(
+            search_index_name, "Search index name is required.",
+        )
+        api_ver = self._require_non_empty(
+            search_api_version, "Search API version is required.",
+        )
+        bounded_batch = self._clamp_int(batch_size, 1, 1000, 100)
+        timeout = self._clamp_int(timeout_seconds, 1, 300, 60)
+
+        for i, doc in enumerate(documents):
+            if not isinstance(doc, dict):
+                raise ValueError(f"Document at index {i} must be an object.")
+            if not doc.get("id"):
+                raise ValueError(
+                    f"Document at index {i} is missing required 'id' field."
+                )
+
+        url = f"{s_endpoint}/indexes/{index}/docs/index?api-version={api_ver}"
+        headers = {"api-key": s_key, "Content-Type": "application/json"}
+
+        total_succeeded = 0
+        total_failed = 0
+        errors: list[dict[str, Any]] = []
+
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for start in range(0, len(documents), bounded_batch):
+                batch = documents[start : start + bounded_batch]
+                indexed = []
+                for doc in batch:
+                    item = dict(doc)
+                    item.setdefault("@search.action", "mergeOrUpload")
+                    item["id"] = self._search_key_safe(str(item["id"]))
+                    indexed.append(item)
+
+                response = await self._request_with_retry(
+                    client=client,
+                    method="POST",
+                    url=url,
+                    headers=headers,
+                    json_body={"value": indexed},
+                )
+                if response.status_code in {200, 207}:
+                    result = self._json_response(response)
+                    for r_item in result.get("value", []):
+                        if r_item.get("statusCode") in {200, 201}:
+                            total_succeeded += 1
+                        else:
+                            total_failed += 1
+                            errors.append(compact({
+                                "key": r_item.get("key"),
+                                "status": r_item.get("statusCode"),
+                                "message": r_item.get("errorMessage"),
+                            }))
+                elif response.status_code in {401, 403}:
+                    raise PermissionError(
+                        "Azure AI Search authentication failed; "
+                        "verify the endpoint and API key."
+                    )
+                elif response.status_code == 404:
+                    raise FileNotFoundError(
+                        f"Azure AI Search index '{index}' not found; "
+                        "verify the index name."
+                    )
+                else:
+                    self._raise_for_search_response(response)
+
+        return compact({
+            "index_name": index,
+            "total_documents": len(documents),
+            "succeeded": total_succeeded,
+            "failed": total_failed,
+            "errors": errors[:10],
+        })
+
+    async def ingest_pdf(
+        self,
+        document_intelligence_endpoint: str,
+        document_intelligence_key: str,
+        apim_endpoint: str,
+        apim_subscription_key: str,
+        entra_tenant_id: str,
+        entra_client_id: str,
+        entra_client_secret: str,
+        search_endpoint: str,
+        search_api_key: str,
+        pdf_upload: dict[str, Any],
+        document_model_id: str = "prebuilt-layout",
+        document_intelligence_api_version: str = "2024-11-30",
+        embedding_deployment: str = "text-embedding-ada-002",
+        embedding_api_version: str = "2024-02-01",
+        search_index_name: str = "rfi-articles",
+        search_api_version: str = "2024-07-01",
+        expected_dimensions: int = 1536,
+        chunk_store_container_url: str = "",
+        chunk_store_sas_token: str = "",
+        chunk_store_prefix: str = "rfi-digitize",
+        document_id: str = "",
+        metadata: dict[str, Any] | None = None,
+        chunk_size_tokens: int = 800,
+        chunk_overlap_tokens: int = 100,
+        embedding_batch_size: int = 16,
+        max_file_mb: int = 50,
+        max_poll_seconds: int = 180,
+        timeout_seconds: int = 30,
+        max_chars: int = _MAX_CHARS,
+        response_format: ResponseFormat = "concise",
+    ) -> dict[str, Any]:
+        """Full pipeline: PDF extraction, chunking, embeddings, search indexing."""
+        if not isinstance(pdf_upload, dict):
+            raise ValueError(
+                "PDF upload must include filename and content_base64 or signed_url."
+            )
+        filename = self._require_non_empty(
+            str(pdf_upload.get("filename") or ""),
+            "PDF upload filename is required.",
+        )
+        if not filename.lower().endswith(".pdf"):
+            raise ValueError("PDF upload must be a .pdf file.")
+
+        resolved_id = (
+            self._safe_id(document_id)
+            if document_id
+            else self._generate_document_id(filename)
+        )
+        bounded_chunk_size = self._clamp_int(chunk_size_tokens, 100, 2_000, 800)
+        bounded_overlap = self._clamp_int(
+            chunk_overlap_tokens,
+            0,
+            max(0, bounded_chunk_size // 2),
+            min(100, bounded_chunk_size // 4),
+        )
+        bounded_file_mb = self._clamp_int(max_file_mb, 1, 250, 50)
+        timeout = self._clamp_int(timeout_seconds, 1, 120, 30)
+        use_blob = bool(chunk_store_container_url and chunk_store_sas_token)
+
+        analysis = await self._analyze_pdf(
+            document_intelligence_endpoint=document_intelligence_endpoint,
+            document_intelligence_key=document_intelligence_key,
+            document_model_id=document_model_id,
+            document_intelligence_api_version=document_intelligence_api_version,
+            pdf_upload=pdf_upload,
+            max_file_mb=bounded_file_mb,
+            max_poll_seconds=max_poll_seconds,
+            timeout_seconds=timeout,
+        )
+
+        extraction_id = self._stable_id(
+            "extraction",
+            resolved_id,
+            analysis.get("content", ""),
+            datetime.now(timezone.utc).isoformat(),
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        extraction = compact({
+            "id": extraction_id,
+            "extraction_id": extraction_id,
+            "document_id": resolved_id,
+            "filename": filename,
+            "model_id": document_model_id,
+            "api_version": document_intelligence_api_version,
+            "created_at": now,
+            "updated_at": now,
+            "metadata": metadata or {},
+            "content": analysis.get("content", ""),
+            "pages": analysis.get("pages", []),
+            "paragraphs": analysis.get("paragraphs", []),
+            "tables": analysis.get("tables", []),
+            "sections": analysis.get("sections", []),
+            "document_metadata": analysis.get("document_metadata", {}),
+        })
+
+        chunks = self._build_chunks(
+            extraction=extraction,
+            chunk_size_tokens=bounded_chunk_size,
+            chunk_overlap_tokens=bounded_overlap,
+        )
+        if not chunks:
+            raise ValueError(
+                "No chunkable text found; verify PDF extraction succeeded."
+            )
+
+        chunk_set_id = self._stable_id(
+            "chunk-set",
+            resolved_id,
+            extraction_id,
+            str(len(chunks)),
+            str(sum(len(str(c.get("text", ""))) for c in chunks)),
+        )
+
+        texts = [str(c.get("text", "")) for c in chunks]
+        embed_result = await self.generate_embeddings(
+            apim_endpoint=apim_endpoint,
+            apim_subscription_key=apim_subscription_key,
+            entra_tenant_id=entra_tenant_id,
+            entra_client_id=entra_client_id,
+            entra_client_secret=entra_client_secret,
+            texts=texts,
+            embedding_deployment=embedding_deployment,
+            embedding_api_version=embedding_api_version,
+            expected_dimensions=self._clamp_int(
+                expected_dimensions, 1, 10_000, 1536,
+            ),
+            batch_size=self._clamp_int(embedding_batch_size, 1, 100, 16),
+            timeout_seconds=self._clamp_int(timeout, 1, 300, 60),
+        )
+        embeddings = embed_result.get("embeddings", [])
+
+        search_docs: list[dict[str, Any]] = []
+        for i, chunk in enumerate(chunks):
+            search_docs.append({
+                "id": self._search_key_safe(
+                    str(chunk.get("chunk_id", f"chunk-{i}"))
+                ),
+                "chunk_id": str(chunk.get("chunk_id", "")),
+                "document_id": resolved_id,
+                "content": str(chunk.get("text", "")),
+                "content_vector": embeddings[i] if i < len(embeddings) else [],
+                "page_range": str(chunk.get("page_range", "")),
+                "heading_path": " > ".join(
+                    str(h) for h in (chunk.get("heading_path") or [])
+                ),
+                "section_heading": str(chunk.get("section_heading") or ""),
+                "filename": filename,
+                "metadata_json": json.dumps(
+                    chunk.get("metadata") or {}, default=str,
+                ),
+            })
+
+        index_result = await self.index_document(
+            search_endpoint=search_endpoint,
+            search_api_key=search_api_key,
+            documents=search_docs,
+            search_index_name=search_index_name,
+            search_api_version=search_api_version,
+            timeout_seconds=timeout,
+        )
+
+        blob_manifest: dict[str, Any] = {}
+        if use_blob:
+            prefix = self._clean_prefix(chunk_store_prefix)
+            extraction_blob = (
+                f"{prefix}/extractions/{resolved_id}/{extraction_id}.json"
+            )
+            await asyncio.to_thread(
+                self._upload_json,
+                chunk_store_container_url,
+                chunk_store_sas_token,
+                extraction_blob,
+                extraction,
+            )
+            chunk_set = compact({
+                "id": chunk_set_id,
+                "chunk_set_id": chunk_set_id,
+                "document_id": resolved_id,
+                "extraction_id": extraction_id,
+                "filename": filename,
+                "chunk_count": len(chunks),
+                "chunk_size_tokens": bounded_chunk_size,
+                "chunk_overlap_tokens": bounded_overlap,
+                "created_at": now,
+                "updated_at": now,
+                "metadata": metadata or {},
+                "chunks": chunks,
+            })
+            cs_blob = f"{prefix}/chunk_sets/{chunk_set_id}.json"
+            await asyncio.to_thread(
+                self._upload_json,
+                chunk_store_container_url,
+                chunk_store_sas_token,
+                cs_blob,
+                chunk_set,
+            )
+            status_record = compact({
+                "id": resolved_id,
+                "document_id": resolved_id,
+                "filename": filename,
+                "processing_state": "indexed",
+                "extraction_id": extraction_id,
+                "extraction_blob_key": extraction_blob,
+                "chunk_set_id": chunk_set_id,
+                "chunk_set_blob_key": cs_blob,
+                "chunk_count": len(chunks),
+                "search_index_name": search_index_name,
+                "metadata": metadata or {},
+                "created_at": now,
+                "updated_at": now,
+            })
+            status_blob = f"{prefix}/status/{resolved_id}.json"
+            await asyncio.to_thread(
+                self._upload_json,
+                chunk_store_container_url,
+                chunk_store_sas_token,
+                status_blob,
+                compact(status_record),
+            )
+            blob_manifest = compact({
+                "extraction_blob_key": extraction_blob,
+                "chunk_set_blob_key": cs_blob,
+                "status_blob_key": status_blob,
+            })
+
+        return compact({
+            "resource_type": "ingested_pdf",
+            "document_id": resolved_id,
+            "extraction_id": extraction_id,
+            "chunk_set_id": chunk_set_id,
+            "filename": filename,
+            "chunk_count": len(chunks),
+            "embedding_model": embed_result.get("model"),
+            "embedding_dimensions": embed_result.get("dimensions"),
+            "search_index_name": search_index_name,
+            "indexing_result": compact({
+                "succeeded": index_result.get("succeeded"),
+                "failed": index_result.get("failed"),
+                "errors": index_result.get("errors"),
+            }),
+            "blob_storage_used": use_blob,
+            "blob_manifest": blob_manifest or None,
+        })
+
+    async def _get_entra_token(
+        self,
+        tenant_id: str,
+        client_id: str,
+        client_secret: str,
+        timeout: int = 30,
+    ) -> str:
+        """Acquire Microsoft Entra OAuth token via client credentials flow."""
+        tenant = self._require_non_empty(
+            tenant_id, "Entra tenant ID is required.",
+        )
+        cid = self._require_non_empty(client_id, "Entra client ID is required.")
+        csecret = self._require_non_empty(
+            client_secret, "Entra client secret is required.",
+        )
+        token_url = (
+            f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+        )
+        data = {
+            "grant_type": "client_credentials",
+            "client_id": cid,
+            "client_secret": csecret,
+            "scope": "https://cognitiveservices.azure.com/.default",
+        }
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(token_url, data=data)
+        if response.status_code != 200:
+            detail = ""
+            try:
+                err = response.json()
+                detail = str(
+                    err.get("error_description") or err.get("error") or ""
+                )
+            except ValueError:
+                detail = response.text[:300]
+            raise PermissionError(
+                f"Entra OAuth token acquisition failed "
+                f"(HTTP {response.status_code}): {detail}"
+            )
+        payload = response.json()
+        token = str(payload.get("access_token") or "")
+        if not token:
+            raise PermissionError(
+                "Entra OAuth response did not contain an access token."
+            )
+        return token
+
+    def _raise_for_embedding_response(self, response: httpx.Response) -> None:
+        """Raise descriptive error for failed embedding API responses."""
+        if response.status_code in {401, 403}:
+            raise PermissionError(
+                "APIM Azure OpenAI authentication failed; "
+                "verify Entra credentials and subscription key."
+            )
+        if response.status_code == 404:
+            raise FileNotFoundError(
+                "Embedding deployment not found; "
+                "verify the deployment name and APIM endpoint."
+            )
+        if response.status_code == 429:
+            raise RuntimeError(
+                "APIM Azure OpenAI rate limit reached; "
+                "retry later or reduce batch size."
+            )
+        detail = ""
+        try:
+            payload = response.json()
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, dict):
+                detail = str(error.get("message") or "")
+        except ValueError:
+            detail = response.text[:300]
+        suffix = f": {detail}" if detail else "."
+        raise RuntimeError(
+            f"APIM Azure OpenAI embedding request failed "
+            f"(HTTP {response.status_code}){suffix}"
+        )
+
+    def _raise_for_search_response(self, response: httpx.Response) -> None:
+        """Raise descriptive error for failed Azure AI Search responses."""
+        detail = ""
+        try:
+            payload = response.json()
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, dict):
+                detail = str(error.get("message") or "")
+        except ValueError:
+            detail = response.text[:300]
+        suffix = f": {detail}" if detail else "."
+        raise RuntimeError(
+            f"Azure AI Search request failed "
+            f"(HTTP {response.status_code}){suffix}"
+        )
+
+    def _search_key_safe(self, value: str) -> str:
+        """Sanitize a string for use as Azure AI Search document key."""
+        safe = "".join(
+            ch if ch.isalnum() or ch in "-_=" else "_"
+            for ch in str(value or "")
+        )
+        safe = safe.strip("_")
+        if not safe:
+            return "unknown"
+        return safe[:1024]
+
     async def _analyze_pdf(
         self,
         document_intelligence_endpoint: str,

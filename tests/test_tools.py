@@ -59,6 +59,21 @@ def _accepted_kwargs(tool: Any, **overrides: Any) -> dict[str, Any]:
         "chunk_id": "chunk-1",
         "identifier": "doc-1",
         "identifier_type": "document_id",
+        "apim_endpoint": "https://apim.example.com",
+        "apim_subscription_key": SecretStr("apim-key"),
+        "entra_tenant_id": "tenant-id",
+        "entra_client_id": "client-id",
+        "entra_client_secret": SecretStr("client-secret"),
+        "search_endpoint": "https://search.example.com",
+        "search_api_key": SecretStr("search-key"),
+        "embedding_deployment": "text-embedding-ada-002",
+        "search_index_name": "rfi-articles",
+        "embedding_api_version": "2024-02-01",
+        "search_api_version": "2024-07-01",
+        "expected_dimensions": 1536,
+        "embedding_batch_size": 16,
+        "texts": ["test text"],
+        "documents": [{"id": "doc-1", "content": "test", "content_vector": [0.1] * 10}],
         "metadata": {"project": "test"},
         "max_file_mb": 5,
         "max_poll_seconds": 5,
@@ -465,8 +480,142 @@ async def test_error_envelope_no_credentials(monkeypatch: Any) -> None:
     assert "leaked-sas" not in str(result)
 
 
+async def test_test_ingestion_connection_success_envelope(monkeypatch: Any) -> None:
+    mocked = AsyncMock(
+        return_value={
+            "service": "rfi-ingestion-pipeline",
+            "entra_auth": {"reachable": True, "token_acquired": True},
+            "embeddings": {"reachable": True, "dimensions": 1536, "model": "text-embedding-ada-002"},
+            "search": {"reachable": True, "index_name": "rfi-articles", "field_count": 9},
+            "all_ok": True,
+        }
+    )
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "test_ingestion_connection", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.test_ingestion_connection)(
+        **_accepted_kwargs(rfi_ingesting_mcp.test_ingestion_connection)
+    )
+
+    assert result["status"] == "success"
+    assert result["all_ok"] is True
+    assert "apim-key" not in str(result)
+    assert "client-secret" not in str(result)
+    assert "search-key" not in str(result)
+
+    mocked.assert_awaited_once()
+    call_kwargs = mocked.call_args.kwargs
+    assert call_kwargs["apim_subscription_key"] == "apim-key"
+    assert call_kwargs["entra_client_secret"] == "client-secret"
+    assert call_kwargs["search_api_key"] == "search-key"
+    assert isinstance(call_kwargs["apim_subscription_key"], str)
+
+
+async def test_generate_embeddings_success_envelope(monkeypatch: Any) -> None:
+    mocked = AsyncMock(
+        return_value={
+            "model": "text-embedding-ada-002",
+            "dimensions": 1536,
+            "count": 1,
+            "embeddings": [[0.1] * 1536],
+        }
+    )
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "generate_embeddings", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.generate_embeddings)(
+        **_accepted_kwargs(rfi_ingesting_mcp.generate_embeddings)
+    )
+
+    assert result["status"] == "success"
+    assert result["model"] == "text-embedding-ada-002"
+    assert result["dimensions"] == 1536
+    assert result["count"] == 1
+    assert "apim-key" not in str(result)
+    assert "client-secret" not in str(result)
+
+
+async def test_generate_embeddings_failure_envelope(monkeypatch: Any) -> None:
+    mocked = AsyncMock(
+        side_effect=PermissionError("Entra OAuth token acquisition failed")
+    )
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "generate_embeddings", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.generate_embeddings)(
+        **_accepted_kwargs(rfi_ingesting_mcp.generate_embeddings)
+    )
+
+    assert result["status"] == "failed"
+    assert "Entra OAuth" in result["message"]
+    assert "client-secret" not in str(result)
+
+
+async def test_index_document_success_envelope(monkeypatch: Any) -> None:
+    mocked = AsyncMock(
+        return_value={
+            "index_name": "rfi-articles",
+            "total_documents": 1,
+            "succeeded": 1,
+            "failed": 0,
+        }
+    )
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "index_document", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.index_document)(
+        **_accepted_kwargs(rfi_ingesting_mcp.index_document)
+    )
+
+    assert result["status"] == "success"
+    assert result["index_name"] == "rfi-articles"
+    assert result["succeeded"] == 1
+    assert result["failed"] == 0
+    assert "search-key" not in str(result)
+
+
+async def test_ingest_pdf_success_envelope(monkeypatch: Any) -> None:
+    mocked = AsyncMock(
+        return_value={
+            "resource_type": "ingested_pdf",
+            "document_id": "doc-1",
+            "extraction_id": "ext-1",
+            "chunk_set_id": "cs-1",
+            "chunk_count": 5,
+            "embedding_model": "text-embedding-ada-002",
+            "embedding_dimensions": 1536,
+            "search_index_name": "rfi-articles",
+            "indexing_result": {"succeeded": 5, "failed": 0},
+            "blob_storage_used": False,
+        }
+    )
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "ingest_pdf", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.ingest_pdf)(
+        **_accepted_kwargs(rfi_ingesting_mcp.ingest_pdf)
+    )
+
+    assert result["status"] == "success"
+    assert result["resource_type"] == "ingested_pdf"
+    assert result["chunk_count"] == 5
+    assert result["search_index_name"] == "rfi-articles"
+    assert result["indexing_result"]["succeeded"] == 5
+    assert result["blob_storage_used"] is False
+    assert "apim-key" not in str(result)
+    assert "client-secret" not in str(result)
+    assert "search-key" not in str(result)
+
+
+async def test_ingest_pdf_failure_envelope(monkeypatch: Any) -> None:
+    mocked = AsyncMock(side_effect=RuntimeError("Document Intelligence unreachable"))
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "ingest_pdf", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.ingest_pdf)(
+        **_accepted_kwargs(rfi_ingesting_mcp.ingest_pdf)
+    )
+
+    assert result["status"] == "failed"
+    assert "unreachable" in result["message"]
+
+
 async def test_all_expected_tools_registered() -> None:
-    """Verify all six expected tools plus extras are registered on the MCP server."""
+    """Verify all 14 expected tools are registered on the MCP server."""
     tool_names = {tool.name for tool in rfi_ingesting_mcp.mcp._tool_manager._tools.values()}
     expected = {
         "test_connection",
@@ -475,6 +624,15 @@ async def test_all_expected_tools_registered() -> None:
         "digitize_pdf",
         "get_digitization_status",
         "get_chunks",
+        "list_resources",
+        "get_resource",
+        "search",
+        "create_resource",
+        "test_ingestion_connection",
+        "generate_embeddings",
+        "index_document",
+        "ingest_pdf",
     }
     for name in expected:
         assert name in tool_names, f"Expected tool {name!r} not registered"
+    assert len(tool_names) == 14, f"Expected 14 tools, got {len(tool_names)}: {tool_names}"

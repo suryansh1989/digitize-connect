@@ -565,3 +565,320 @@ async def get_chunks(
         return _success(result)
     except Exception as exc:
         return _error(exc)
+
+
+# --- Ingestion pipeline tools ---
+
+
+@mcp.tool(
+    name="test_ingestion_connection",
+    title="Test Ingestion Connection",
+    description=(
+        "Validates APIM Azure OpenAI embeddings and Azure AI Search connectivity. "
+        "Tests Entra OAuth token acquisition, embedding generation, and search index access. "
+        "Use before running ingest_pdf or when diagnosing ingestion pipeline configuration."
+    ),
+)
+async def test_ingestion_connection(
+    apim_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    apim_subscription_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    entra_tenant_id: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    entra_client_id: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    entra_client_secret: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    search_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    search_api_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    embedding_deployment: str = Field(
+        "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
+    ),
+    search_index_name: str = Field(
+        "rfi-articles", description="Azure AI Search index name."
+    ),
+    embedding_api_version: str = Field(
+        "2024-02-01", description="Azure OpenAI API version."
+    ),
+    search_api_version: str = Field(
+        "2024-07-01", description="Azure AI Search API version."
+    ),
+    timeout_seconds: int = Field(30, description="HTTP timeout per request."),
+) -> dict[str, Any]:
+    try:
+        result = await service.test_ingestion_connection(
+            apim_endpoint=apim_endpoint,
+            apim_subscription_key=_secret(apim_subscription_key),
+            entra_tenant_id=entra_tenant_id,
+            entra_client_id=entra_client_id,
+            entra_client_secret=_secret(entra_client_secret),
+            search_endpoint=search_endpoint,
+            search_api_key=_secret(search_api_key),
+            embedding_deployment=embedding_deployment,
+            search_index_name=search_index_name,
+            embedding_api_version=embedding_api_version,
+            search_api_version=search_api_version,
+            timeout_seconds=timeout_seconds,
+        )
+        return _success(result)
+    except Exception as exc:
+        return _error(exc)
+
+
+@mcp.tool(
+    name="generate_embeddings",
+    title="Generate Embeddings",
+    description=(
+        "Generates vector embeddings for text strings using APIM Azure OpenAI. "
+        "Uses Microsoft Entra OAuth client credentials and APIM subscription key. "
+        "Use to embed chunks before indexing to Azure AI Search."
+    ),
+)
+async def generate_embeddings(
+    apim_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    apim_subscription_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    entra_tenant_id: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    entra_client_id: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    entra_client_secret: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    texts: list[str] = Field(
+        ..., description="Text strings to embed."
+    ),
+    embedding_deployment: str = Field(
+        "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
+    ),
+    embedding_api_version: str = Field(
+        "2024-02-01", description="Azure OpenAI API version."
+    ),
+    expected_dimensions: int = Field(
+        1536, description="Expected embedding vector dimensions; validates output."
+    ),
+    batch_size: int = Field(16, description="Texts per embedding API call."),
+    timeout_seconds: int = Field(60, description="HTTP timeout per request."),
+) -> dict[str, Any]:
+    try:
+        result = await service.generate_embeddings(
+            apim_endpoint=apim_endpoint,
+            apim_subscription_key=_secret(apim_subscription_key),
+            entra_tenant_id=entra_tenant_id,
+            entra_client_id=entra_client_id,
+            entra_client_secret=_secret(entra_client_secret),
+            texts=texts,
+            embedding_deployment=embedding_deployment,
+            embedding_api_version=embedding_api_version,
+            expected_dimensions=expected_dimensions,
+            batch_size=batch_size,
+            timeout_seconds=timeout_seconds,
+        )
+        return _success(result)
+    except Exception as exc:
+        return _error(exc)
+
+
+@mcp.tool(
+    name="index_document",
+    title="Index Document",
+    description=(
+        "Indexes documents with embeddings into Azure AI Search. "
+        "Documents must include id, content, and content_vector fields. "
+        "Uses the rfi-articles index by default."
+    ),
+)
+async def index_document(
+    search_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    search_api_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    documents: list[dict[str, Any]] = Field(
+        ..., description="Documents to index, each with id, content, and content_vector."
+    ),
+    search_index_name: str = Field(
+        "rfi-articles", description="Azure AI Search index name."
+    ),
+    search_api_version: str = Field(
+        "2024-07-01", description="Azure AI Search API version."
+    ),
+    batch_size: int = Field(100, description="Documents per indexing API call."),
+    timeout_seconds: int = Field(60, description="HTTP timeout per request."),
+) -> dict[str, Any]:
+    try:
+        result = await service.index_document(
+            search_endpoint=search_endpoint,
+            search_api_key=_secret(search_api_key),
+            documents=documents,
+            search_index_name=search_index_name,
+            search_api_version=search_api_version,
+            batch_size=batch_size,
+            timeout_seconds=timeout_seconds,
+        )
+        return _success(result)
+    except Exception as exc:
+        return _error(exc)
+
+
+@mcp.tool(
+    name="ingest_pdf",
+    title="Ingest PDF",
+    description=(
+        "Full RFI PDF ingestion: extracts content via Document Intelligence, "
+        "creates section-aware chunks, generates embeddings via APIM Azure OpenAI, "
+        "and indexes to Azure AI Search. Optionally persists to Blob Storage."
+    ),
+)
+async def ingest_pdf(
+    document_intelligence_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    document_intelligence_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    apim_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    apim_subscription_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    entra_tenant_id: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    entra_client_id: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    entra_client_secret: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    search_endpoint: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    search_api_key: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    pdf_upload: dict[str, Any] = Field(
+        ..., description="PDF upload with filename and content_base64 or signed_url."
+    ),
+    document_model_id: str = Field(
+        "prebuilt-layout", description="Supplied by the platform; omit."
+    ),
+    document_intelligence_api_version: str = Field(
+        "2024-11-30", description="Supplied by the platform; omit."
+    ),
+    embedding_deployment: str = Field(
+        "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
+    ),
+    embedding_api_version: str = Field(
+        "2024-02-01", description="Azure OpenAI API version."
+    ),
+    search_index_name: str = Field(
+        "rfi-articles", description="Azure AI Search index name."
+    ),
+    search_api_version: str = Field(
+        "2024-07-01", description="Azure AI Search API version."
+    ),
+    expected_dimensions: int = Field(
+        1536, description="Expected embedding vector dimensions."
+    ),
+    chunk_store_container_url: str = Field(
+        "", description="Optional blob storage URL; omit to skip persistence."
+    ),
+    chunk_store_sas_token: SecretStr = Field(
+        SecretStr(""),
+        description="Optional blob storage SAS; omit to skip persistence.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    chunk_store_prefix: str = Field(
+        "rfi-digitize", description="Supplied by the platform; omit."
+    ),
+    document_id: str = Field(
+        "", description="Stable document id; generated if omitted."
+    ),
+    metadata: dict[str, Any] = Field(
+        default_factory=dict, description="Document metadata to preserve."
+    ),
+    chunk_size_tokens: int = Field(800, description="Target tokens per chunk."),
+    chunk_overlap_tokens: int = Field(100, description="Overlapping tokens per chunk."),
+    embedding_batch_size: int = Field(16, description="Texts per embedding API call."),
+    max_file_mb: int = Field(50, description="Maximum accepted PDF size."),
+    max_poll_seconds: int = Field(180, description="Maximum Document Intelligence wait."),
+    timeout_seconds: int = Field(30, description="HTTP timeout per request."),
+    max_chars: int = Field(16000, description="Maximum text characters in response."),
+    response_format: Literal["concise", "detailed"] = Field(
+        "concise", description="Amount of detail to return."
+    ),
+) -> dict[str, Any]:
+    try:
+        result = await service.ingest_pdf(
+            document_intelligence_endpoint=document_intelligence_endpoint,
+            document_intelligence_key=_secret(document_intelligence_key),
+            apim_endpoint=apim_endpoint,
+            apim_subscription_key=_secret(apim_subscription_key),
+            entra_tenant_id=entra_tenant_id,
+            entra_client_id=entra_client_id,
+            entra_client_secret=_secret(entra_client_secret),
+            search_endpoint=search_endpoint,
+            search_api_key=_secret(search_api_key),
+            pdf_upload=pdf_upload,
+            document_model_id=document_model_id,
+            document_intelligence_api_version=document_intelligence_api_version,
+            embedding_deployment=embedding_deployment,
+            embedding_api_version=embedding_api_version,
+            search_index_name=search_index_name,
+            search_api_version=search_api_version,
+            expected_dimensions=expected_dimensions,
+            chunk_store_container_url=chunk_store_container_url,
+            chunk_store_sas_token=_secret(chunk_store_sas_token),
+            chunk_store_prefix=chunk_store_prefix,
+            document_id=document_id,
+            metadata=metadata,
+            chunk_size_tokens=chunk_size_tokens,
+            chunk_overlap_tokens=chunk_overlap_tokens,
+            embedding_batch_size=embedding_batch_size,
+            max_file_mb=max_file_mb,
+            max_poll_seconds=max_poll_seconds,
+            timeout_seconds=timeout_seconds,
+            max_chars=max_chars,
+            response_format=response_format,
+        )
+        return _success(result)
+    except Exception as exc:
+        return _error(exc)

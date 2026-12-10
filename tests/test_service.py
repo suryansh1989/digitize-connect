@@ -414,3 +414,327 @@ class TestGetChunks:
                     identifier="doc-1",
                     identifier_type="document_id",
                 )
+
+
+class TestSearchKeySafe:
+    """Azure AI Search document key sanitization."""
+
+    def test_alphanumeric_passthrough(self, svc: RfiIngestingService) -> None:
+        assert svc._search_key_safe("chunk-abc123") == "chunk-abc123"
+
+    def test_dots_replaced(self, svc: RfiIngestingService) -> None:
+        assert svc._search_key_safe("file.name.pdf") == "file_name_pdf"
+
+    def test_empty_returns_unknown(self, svc: RfiIngestingService) -> None:
+        assert svc._search_key_safe("") == "unknown"
+
+    def test_truncated_at_1024(self, svc: RfiIngestingService) -> None:
+        long_id = "a" * 2000
+        assert len(svc._search_key_safe(long_id)) == 1024
+
+    def test_equals_preserved(self, svc: RfiIngestingService) -> None:
+        assert svc._search_key_safe("base64=value") == "base64=value"
+
+
+class TestGetEntraToken:
+    """Entra OAuth client credentials token acquisition."""
+
+    async def test_success(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"access_token": "test-token-123"}
+
+        with patch("httpx.AsyncClient") as mock_cls:
+            instance = MagicMock()
+            mock_cls.return_value.__aenter__ = AsyncMock(return_value=instance)
+            mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+            instance.post = AsyncMock(return_value=mock_response)
+
+            token = await svc._get_entra_token("tenant", "client", "secret")
+        assert token == "test-token-123"
+
+    async def test_failure_raises(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.json.return_value = {"error": "invalid_client"}
+        mock_response.text = "Unauthorized"
+
+        with patch("httpx.AsyncClient") as mock_cls:
+            instance = MagicMock()
+            mock_cls.return_value.__aenter__ = AsyncMock(return_value=instance)
+            mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+            instance.post = AsyncMock(return_value=mock_response)
+
+            with pytest.raises(PermissionError, match="Entra OAuth"):
+                await svc._get_entra_token("tenant", "client", "bad-secret")
+
+    async def test_empty_tenant_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="tenant ID is required"):
+            await svc._get_entra_token("", "client", "secret")
+
+    async def test_empty_secret_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="client secret is required"):
+            await svc._get_entra_token("tenant", "client", "")
+
+
+class TestRaiseForEmbeddingResponse:
+    """Embedding API error handling."""
+
+    def test_auth_failure(self, svc: RfiIngestingService) -> None:
+        response = MagicMock()
+        response.status_code = 401
+        with pytest.raises(PermissionError):
+            svc._raise_for_embedding_response(response)
+
+    def test_not_found(self, svc: RfiIngestingService) -> None:
+        response = MagicMock()
+        response.status_code = 404
+        with pytest.raises(FileNotFoundError):
+            svc._raise_for_embedding_response(response)
+
+    def test_rate_limit(self, svc: RfiIngestingService) -> None:
+        response = MagicMock()
+        response.status_code = 429
+        with pytest.raises(RuntimeError, match="rate limit"):
+            svc._raise_for_embedding_response(response)
+
+    def test_server_error(self, svc: RfiIngestingService) -> None:
+        response = MagicMock()
+        response.status_code = 500
+        response.json.return_value = {"error": {"message": "internal error"}}
+        with pytest.raises(RuntimeError, match="internal error"):
+            svc._raise_for_embedding_response(response)
+
+
+class TestGenerateEmbeddings:
+    """Embedding generation with mocked APIM."""
+
+    async def test_empty_texts_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="At least one text"):
+            await svc.generate_embeddings(
+                apim_endpoint="https://apim.example.com",
+                apim_subscription_key="key",
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_client_secret="secret",
+                texts=[],
+            )
+
+    async def test_dimension_validation(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "data": [{"index": 0, "embedding": [0.1] * 768}],
+            "model": "text-embedding-ada-002",
+        }
+
+        with patch.object(svc, "_get_entra_token", return_value="token"), \
+             patch.object(svc, "_request_with_retry", return_value=mock_response):
+            with pytest.raises(ValueError, match="dimension mismatch"):
+                await svc.generate_embeddings(
+                    apim_endpoint="https://apim.example.com",
+                    apim_subscription_key="key",
+                    entra_tenant_id="tenant",
+                    entra_client_id="client",
+                    entra_client_secret="secret",
+                    texts=["test"],
+                    expected_dimensions=1536,
+                )
+
+    async def test_success(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "data": [{"index": 0, "embedding": [0.1] * 1536}],
+            "model": "text-embedding-ada-002",
+        }
+
+        with patch.object(svc, "_get_entra_token", return_value="token"), \
+             patch.object(svc, "_request_with_retry", return_value=mock_response):
+            result = await svc.generate_embeddings(
+                apim_endpoint="https://apim.example.com",
+                apim_subscription_key="key",
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_client_secret="secret",
+                texts=["test text"],
+            )
+        assert result["count"] == 1
+        assert result["dimensions"] == 1536
+        assert len(result["embeddings"]) == 1
+        assert len(result["embeddings"][0]) == 1536
+
+    async def test_batched_success(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "data": [
+                {"index": 0, "embedding": [0.1] * 1536},
+                {"index": 1, "embedding": [0.2] * 1536},
+            ],
+            "model": "text-embedding-ada-002",
+        }
+
+        with patch.object(svc, "_get_entra_token", return_value="token"), \
+             patch.object(svc, "_request_with_retry", return_value=mock_response):
+            result = await svc.generate_embeddings(
+                apim_endpoint="https://apim.example.com",
+                apim_subscription_key="key",
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_client_secret="secret",
+                texts=["text one", "text two"],
+                batch_size=2,
+            )
+        assert result["count"] == 2
+        assert len(result["embeddings"]) == 2
+
+
+class TestIndexDocument:
+    """Azure AI Search indexing with mocked responses."""
+
+    async def test_empty_documents_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="At least one document"):
+            await svc.index_document(
+                search_endpoint="https://search.example.com",
+                search_api_key="key",
+                documents=[],
+            )
+
+    async def test_missing_id_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="missing required 'id'"):
+            await svc.index_document(
+                search_endpoint="https://search.example.com",
+                search_api_key="key",
+                documents=[{"content": "test"}],
+            )
+
+    async def test_success(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "value": [{"key": "doc-1", "statusCode": 200, "status": True}]
+        }
+
+        with patch.object(svc, "_request_with_retry", return_value=mock_response):
+            result = await svc.index_document(
+                search_endpoint="https://search.example.com",
+                search_api_key="key",
+                documents=[{
+                    "id": "doc-1",
+                    "content": "test",
+                    "content_vector": [0.1] * 10,
+                }],
+            )
+        assert result["succeeded"] == 1
+        assert result["failed"] == 0
+        assert result["index_name"] == "rfi-articles"
+
+    async def test_partial_failure(self, svc: RfiIngestingService) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 207
+        mock_response.json.return_value = {
+            "value": [
+                {"key": "doc-1", "statusCode": 200, "status": True},
+                {"key": "doc-2", "statusCode": 400, "errorMessage": "bad field"},
+            ]
+        }
+
+        with patch.object(svc, "_request_with_retry", return_value=mock_response):
+            result = await svc.index_document(
+                search_endpoint="https://search.example.com",
+                search_api_key="key",
+                documents=[
+                    {"id": "doc-1", "content": "ok"},
+                    {"id": "doc-2", "content": "bad"},
+                ],
+            )
+        assert result["succeeded"] == 1
+        assert result["failed"] == 1
+        assert len(result["errors"]) == 1
+        assert result["errors"][0]["key"] == "doc-2"
+
+
+class TestIngestPdf:
+    """Full ingest_pdf pipeline with mocked dependencies."""
+
+    async def test_full_pipeline_no_blob(self, svc: RfiIngestingService) -> None:
+        analysis = {
+            "content": "Test PDF content for ingestion pipeline.",
+            "pages": [{"page_number": 1}],
+            "paragraphs": [
+                {
+                    "content": "Test content for chunking.",
+                    "role": None,
+                    "page_number": 1,
+                    "heading_path": [],
+                },
+            ],
+            "tables": [],
+            "sections": [],
+            "document_metadata": {"page_count": 1},
+        }
+
+        with patch.object(svc, "_analyze_pdf", return_value=analysis), \
+             patch.object(svc, "generate_embeddings", return_value={
+                 "model": "text-embedding-ada-002",
+                 "dimensions": 1536,
+                 "count": 1,
+                 "embeddings": [[0.1] * 1536],
+             }), \
+             patch.object(svc, "index_document", return_value={
+                 "index_name": "rfi-articles",
+                 "total_documents": 1,
+                 "succeeded": 1,
+                 "failed": 0,
+             }):
+            result = await svc.ingest_pdf(
+                document_intelligence_endpoint="https://di.example.com",
+                document_intelligence_key="di-key",
+                apim_endpoint="https://apim.example.com",
+                apim_subscription_key="apim-key",
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_client_secret="secret",
+                search_endpoint="https://search.example.com",
+                search_api_key="search-key",
+                pdf_upload={"filename": "test.pdf", "content_base64": "JVBERi0xLjQK"},
+            )
+
+        assert result["resource_type"] == "ingested_pdf"
+        assert result["document_id"]
+        assert result["chunk_count"] >= 1
+        assert result["embedding_model"] == "text-embedding-ada-002"
+        assert result["search_index_name"] == "rfi-articles"
+        assert result["indexing_result"]["succeeded"] == 1
+        assert result["blob_storage_used"] is False
+
+    async def test_non_pdf_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="must be a .pdf file"):
+            await svc.ingest_pdf(
+                document_intelligence_endpoint="https://di.example.com",
+                document_intelligence_key="key",
+                apim_endpoint="https://apim.example.com",
+                apim_subscription_key="key",
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_client_secret="secret",
+                search_endpoint="https://search.example.com",
+                search_api_key="key",
+                pdf_upload={"filename": "test.txt"},
+            )
+
+    async def test_missing_filename_raises(self, svc: RfiIngestingService) -> None:
+        with pytest.raises(ValueError, match="filename is required"):
+            await svc.ingest_pdf(
+                document_intelligence_endpoint="https://di.example.com",
+                document_intelligence_key="key",
+                apim_endpoint="https://apim.example.com",
+                apim_subscription_key="key",
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_client_secret="secret",
+                search_endpoint="https://search.example.com",
+                search_api_key="key",
+                pdf_upload={},
+            )
