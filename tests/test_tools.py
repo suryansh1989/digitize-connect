@@ -7,7 +7,6 @@ live datasource configuration are required.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,10 +15,12 @@ from pydantic import SecretStr
 import rfi_ingesting_mcp
 
 
-def _accepted_kwargs(
-    tool: Callable[..., Awaitable[dict[str, Any]]],
-    **overrides: Any,
-) -> dict[str, Any]:
+def _fn(tool: Any) -> Any:
+    """Extract the underlying async function from a FastMCP FunctionTool."""
+    return getattr(tool, "fn", tool)
+
+
+def _accepted_kwargs(tool: Any, **overrides: Any) -> dict[str, Any]:
     """Return test kwargs accepted by a tool's current signature."""
     values: dict[str, Any] = {
         "document_intelligence_endpoint": "https://example.cognitiveservices.azure.com",
@@ -56,6 +57,8 @@ def _accepted_kwargs(
         "extraction_id": "ext-1",
         "chunk_set_id": "chunk-set-1",
         "chunk_id": "chunk-1",
+        "identifier": "doc-1",
+        "identifier_type": "document_id",
         "metadata": {"project": "test"},
         "max_file_mb": 5,
         "max_poll_seconds": 5,
@@ -63,13 +66,14 @@ def _accepted_kwargs(
         "max_chars": 16000,
         "chunk_size_tokens": 200,
         "chunk_overlap_tokens": 20,
+        "max_preview_chunks": 10,
         "limit": 10,
         "cursor": "",
         "offset": 0,
         "response_format": "concise",
     }
     values.update(overrides)
-    parameters = inspect.signature(tool).parameters
+    parameters = inspect.signature(_fn(tool)).parameters
     return {name: values[name] for name in parameters if name in values}
 
 
@@ -84,7 +88,7 @@ async def test_test_connection_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "test_connection", mocked)
 
-    result = await rfi_ingesting_mcp.test_connection(
+    result = await _fn(rfi_ingesting_mcp.test_connection)(
         document_intelligence_endpoint="https://example.cognitiveservices.azure.com",
         document_intelligence_key=SecretStr("secret-key"),
         document_model_id="prebuilt-layout",
@@ -115,7 +119,7 @@ async def test_test_connection_failure_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "test_connection", mocked)
 
-    result = await rfi_ingesting_mcp.test_connection(
+    result = await _fn(rfi_ingesting_mcp.test_connection)(
         document_intelligence_endpoint="https://example.cognitiveservices.azure.com",
         document_intelligence_key=SecretStr("bad-secret"),
     )
@@ -151,7 +155,7 @@ async def test_list_resources_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "list_resources", mocked)
 
-    result = await rfi_ingesting_mcp.list_resources(
+    result = await _fn(rfi_ingesting_mcp.list_resources)(
         chunk_store_container_url="https://storage.example/container",
         chunk_store_sas_token=SecretStr("sas-token"),
         resource_type="chunk_sets",
@@ -188,7 +192,7 @@ async def test_list_resources_failure_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "list_resources", mocked)
 
-    result = await rfi_ingesting_mcp.list_resources(
+    result = await _fn(rfi_ingesting_mcp.list_resources)(
         chunk_store_container_url="https://storage.example/container",
         chunk_store_sas_token=SecretStr("bad-sas-token"),
         resource_type="documents",
@@ -217,7 +221,7 @@ async def test_get_resource_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "get_resource", mocked)
 
-    result = await rfi_ingesting_mcp.get_resource(
+    result = await _fn(rfi_ingesting_mcp.get_resource)(
         **_accepted_kwargs(
             rfi_ingesting_mcp.get_resource,
             resource_type="chunk_set",
@@ -255,7 +259,7 @@ async def test_search_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "search", mocked)
 
-    result = await rfi_ingesting_mcp.search(
+    result = await _fn(rfi_ingesting_mcp.search)(
         **_accepted_kwargs(
             rfi_ingesting_mcp.search,
             resource_type="chunks",
@@ -282,7 +286,7 @@ async def test_create_resource_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "create_resource", mocked)
 
-    result = await rfi_ingesting_mcp.create_resource(
+    result = await _fn(rfi_ingesting_mcp.create_resource)(
         **_accepted_kwargs(
             rfi_ingesting_mcp.create_resource,
             resource_type="chunk_set",
@@ -308,7 +312,7 @@ async def test_extract_pdf_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "extract_pdf", mocked)
 
-    result = await rfi_ingesting_mcp.extract_pdf(
+    result = await _fn(rfi_ingesting_mcp.extract_pdf)(
         **_accepted_kwargs(rfi_ingesting_mcp.extract_pdf)
     )
 
@@ -338,7 +342,7 @@ async def test_create_chunks_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "create_chunks", mocked)
 
-    result = await rfi_ingesting_mcp.create_chunks(
+    result = await _fn(rfi_ingesting_mcp.create_chunks)(
         **_accepted_kwargs(rfi_ingesting_mcp.create_chunks)
     )
 
@@ -364,7 +368,7 @@ async def test_digitize_pdf_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "digitize_pdf", mocked)
 
-    result = await rfi_ingesting_mcp.digitize_pdf(
+    result = await _fn(rfi_ingesting_mcp.digitize_pdf)(
         **_accepted_kwargs(rfi_ingesting_mcp.digitize_pdf)
     )
 
@@ -391,7 +395,7 @@ async def test_get_chunks_success_envelope(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "get_chunks", mocked)
 
-    result = await rfi_ingesting_mcp.get_chunks(
+    result = await _fn(rfi_ingesting_mcp.get_chunks)(
         **_accepted_kwargs(rfi_ingesting_mcp.get_chunks)
     )
 
@@ -413,7 +417,7 @@ async def test_get_digitization_status_success_envelope(monkeypatch: Any) -> Non
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "get_digitization_status", mocked)
 
-    result = await rfi_ingesting_mcp.get_digitization_status(
+    result = await _fn(rfi_ingesting_mcp.get_digitization_status)(
         **_accepted_kwargs(rfi_ingesting_mcp.get_digitization_status)
     )
 
@@ -422,3 +426,55 @@ async def test_get_digitization_status_success_envelope(monkeypatch: Any) -> Non
     assert result["processing_state"] == "succeeded"
     assert result["chunk_set_id"] == "chunk-set-1"
     assert result["chunk_count"] == 1
+
+
+async def test_secret_values_not_leaked(monkeypatch: Any) -> None:
+    """Verify SecretStr values are unwrapped before service calls and never appear in results."""
+    captured: dict[str, Any] = {}
+
+    async def capture_kwargs(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"check": {"reachable": True}}
+
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "test_connection", capture_kwargs)
+    result = await _fn(rfi_ingesting_mcp.test_connection)(
+        document_intelligence_endpoint="https://example.cognitiveservices.azure.com",
+        document_intelligence_key=SecretStr("my-secret-key"),
+    )
+
+    assert captured["document_intelligence_key"] == "my-secret-key"
+    assert isinstance(captured["document_intelligence_key"], str)
+    assert "my-secret-key" not in str(result)
+
+
+async def test_error_envelope_no_credentials(monkeypatch: Any) -> None:
+    """Verify error messages do not contain credential values."""
+    mocked = AsyncMock(side_effect=RuntimeError("auth failed"))
+    monkeypatch.setattr(rfi_ingesting_mcp.service, "extract_pdf", mocked)
+
+    result = await _fn(rfi_ingesting_mcp.extract_pdf)(
+        document_intelligence_endpoint="https://example.cognitiveservices.azure.com",
+        document_intelligence_key=SecretStr("leaked-key"),
+        chunk_store_container_url="https://storage.example/container",
+        chunk_store_sas_token=SecretStr("leaked-sas"),
+        pdf_upload={"filename": "test.pdf", "content_base64": "JVBERi0xLjQK"},
+    )
+
+    assert result["status"] == "failed"
+    assert "leaked-key" not in str(result)
+    assert "leaked-sas" not in str(result)
+
+
+async def test_all_expected_tools_registered() -> None:
+    """Verify all six expected tools plus extras are registered on the MCP server."""
+    tool_names = {tool.name for tool in rfi_ingesting_mcp.mcp._tool_manager._tools.values()}
+    expected = {
+        "test_connection",
+        "extract_pdf",
+        "create_chunks",
+        "digitize_pdf",
+        "get_digitization_status",
+        "get_chunks",
+    }
+    for name in expected:
+        assert name in tool_names, f"Expected tool {name!r} not registered"

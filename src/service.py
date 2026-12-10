@@ -555,6 +555,8 @@ class RfiIngestingService:
         chunk_store_prefix: str = "rfi-digitize",
         chunk_size_tokens: int = 800,
         chunk_overlap_tokens: int = 100,
+        metadata: dict[str, Any] | None = None,
+        max_preview_chunks: int = 10,
         max_chars: int = _MAX_CHARS,
         response_format: ResponseFormat = "concise",
     ) -> dict[str, Any]:
@@ -636,7 +638,7 @@ class RfiIngestingService:
                 "chunk_overlap_tokens": bounded_overlap,
                 "created_at": now,
                 "updated_at": now,
-                "metadata": extraction.get("metadata", {}),
+                "metadata": {**(extraction.get("metadata") or {}), **(metadata or {})},
                 "chunks": chunks,
             }
         )
@@ -661,6 +663,9 @@ class RfiIngestingService:
             chunk_count=len(chunks),
         )
 
+        bounded_preview = self._clamp_int(
+            max_preview_chunks, minimum=1, maximum=100, default=10
+        )
         shaped_chunk_set = self._shape_resource(
             resource=chunk_set,
             blob_name=chunk_set_blob_key,
@@ -668,6 +673,10 @@ class RfiIngestingService:
             response_format=response_format,
             max_chars=bounded_chars,
         )
+        if isinstance(shaped_chunk_set.get("chunks_preview"), list):
+            shaped_chunk_set["chunks_preview"] = shaped_chunk_set["chunks_preview"][:bounded_preview]
+        if isinstance(shaped_chunk_set.get("chunks"), list):
+            shaped_chunk_set["chunks"] = shaped_chunk_set["chunks"][:bounded_preview]
 
         return compact(
             {
@@ -700,8 +709,14 @@ class RfiIngestingService:
         max_file_mb: int = 50,
         max_poll_seconds: int = 180,
         timeout_seconds: int = 30,
+        max_preview_chunks: int = 10,
+        max_chars: int = _MAX_CHARS,
+        response_format: ResponseFormat = "concise",
     ) -> dict[str, Any]:
         """Process a PDF through extraction and chunk creation."""
+        bounded_chars = self._clamp_int(
+            max_chars, minimum=500, maximum=_MAX_CHARS, default=_MAX_CHARS
+        )
         extraction_result = await self.extract_pdf(
             document_intelligence_endpoint=document_intelligence_endpoint,
             document_intelligence_key=document_intelligence_key,
@@ -716,7 +731,7 @@ class RfiIngestingService:
             max_file_mb=max_file_mb,
             max_poll_seconds=max_poll_seconds,
             timeout_seconds=timeout_seconds,
-            max_chars=_MAX_CHARS,
+            max_chars=bounded_chars,
             response_format="detailed",
         )
         chunk_result = await self.create_chunks(
@@ -730,8 +745,9 @@ class RfiIngestingService:
             chunk_store_prefix=chunk_store_prefix,
             chunk_size_tokens=chunk_size_tokens,
             chunk_overlap_tokens=chunk_overlap_tokens,
-            max_chars=_MAX_CHARS,
-            response_format="concise",
+            max_preview_chunks=max_preview_chunks,
+            max_chars=bounded_chars,
+            response_format=response_format,
         )
         return compact(
             {
@@ -747,6 +763,209 @@ class RfiIngestingService:
                 },
                 "errors": [],
             }
+        )
+
+    async def get_digitization_status(
+        self,
+        chunk_store_container_url: str,
+        chunk_store_sas_token: str,
+        identifier: str,
+        identifier_type: Literal["document_id", "extraction_id", "chunk_set_id"],
+        chunk_store_prefix: str = "rfi-digitize",
+        response_format: ResponseFormat = "concise",
+    ) -> dict[str, Any]:
+        """Fetch stored processing status for a digitized document."""
+        clean_id = self._require_non_empty(identifier, "Identifier is required.")
+        prefix = self._clean_prefix(chunk_store_prefix)
+
+        if identifier_type == "document_id":
+            status_blob_key = f"{prefix}/status/{self._safe_id(clean_id)}.json"
+            status = await asyncio.to_thread(
+                self._download_json,
+                chunk_store_container_url,
+                chunk_store_sas_token,
+                status_blob_key,
+            )
+        elif identifier_type in ("extraction_id", "chunk_set_id"):
+            status = await self._find_status_by_field(
+                chunk_store_container_url=chunk_store_container_url,
+                chunk_store_sas_token=chunk_store_sas_token,
+                prefix=prefix,
+                field_name=identifier_type,
+                field_value=clean_id,
+            )
+        else:
+            raise ValueError(
+                "identifier_type must be document_id, extraction_id, or chunk_set_id."
+            )
+
+        doc_id = str(status.get("document_id") or clean_id)
+        shaped = self._shape_resource(
+            resource=status,
+            blob_name=f"{prefix}/status/{doc_id}.json",
+            resource_type="status_record",
+            response_format=response_format,
+            max_chars=_MAX_CHARS,
+        )
+
+        return compact(
+            {
+                "resource_type": "status_record",
+                "document_id": status.get("document_id"),
+                "processing_state": status.get("processing_state"),
+                "extraction_id": status.get("extraction_id"),
+                "extraction_blob_key": status.get("extraction_blob_key"),
+                "chunk_set_id": status.get("chunk_set_id"),
+                "chunk_set_blob_key": status.get("chunk_set_blob_key"),
+                "chunk_count": status.get("chunk_count"),
+                "filename": status.get("filename"),
+                "created_at": status.get("created_at"),
+                "updated_at": status.get("updated_at"),
+                "metadata": status.get("metadata"),
+                "status_detail": shaped,
+            }
+        )
+
+    async def get_chunks(
+        self,
+        chunk_store_container_url: str,
+        chunk_store_sas_token: str,
+        identifier: str,
+        identifier_type: Literal["document_id", "extraction_id", "chunk_set_id"],
+        chunk_store_prefix: str = "rfi-digitize",
+        limit: int = 50,
+        cursor: str = "",
+        max_chars: int = _MAX_CHARS,
+        response_format: ResponseFormat = "concise",
+    ) -> dict[str, Any]:
+        """Return paginated chunks from a stored chunk set."""
+        clean_id = self._require_non_empty(identifier, "Identifier is required.")
+        prefix = self._clean_prefix(chunk_store_prefix)
+        bounded_limit = self._clamp_int(limit, minimum=1, maximum=_MAX_LIST_LIMIT, default=50)
+        bounded_chars = self._clamp_int(
+            max_chars, minimum=500, maximum=_MAX_CHARS, default=_MAX_CHARS
+        )
+
+        if identifier_type == "chunk_set_id":
+            chunk_set_id = clean_id
+        elif identifier_type == "document_id":
+            status_blob = f"{prefix}/status/{self._safe_id(clean_id)}.json"
+            status = await asyncio.to_thread(
+                self._download_json,
+                chunk_store_container_url,
+                chunk_store_sas_token,
+                status_blob,
+            )
+            chunk_set_id = str(status.get("chunk_set_id") or "")
+            if not chunk_set_id:
+                raise ValueError(
+                    "Document has no chunk set; extract and chunk the PDF first."
+                )
+        elif identifier_type == "extraction_id":
+            status = await self._find_status_by_field(
+                chunk_store_container_url=chunk_store_container_url,
+                chunk_store_sas_token=chunk_store_sas_token,
+                prefix=prefix,
+                field_name="extraction_id",
+                field_value=clean_id,
+            )
+            chunk_set_id = str(status.get("chunk_set_id") or "")
+            if not chunk_set_id:
+                raise ValueError(
+                    "Extraction has no chunk set; create chunks first."
+                )
+        else:
+            raise ValueError(
+                "identifier_type must be document_id, extraction_id, or chunk_set_id."
+            )
+
+        chunk_set_blob = f"{prefix}/chunk_sets/{chunk_set_id.removesuffix('.json')}.json"
+        chunk_set = await asyncio.to_thread(
+            self._download_json,
+            chunk_store_container_url,
+            chunk_store_sas_token,
+            chunk_set_blob,
+        )
+
+        all_chunks = chunk_set.get("chunks") if isinstance(chunk_set.get("chunks"), list) else []
+
+        state = self._decode_cursor(cursor) if cursor else {}
+        offset = self._clamp_int(
+            state.get("offset", 0), minimum=0, maximum=len(all_chunks), default=0
+        )
+        page_chunks = all_chunks[offset : offset + bounded_limit]
+
+        has_more = offset + bounded_limit < len(all_chunks)
+        next_cursor = (
+            self._encode_cursor({"offset": offset + bounded_limit}) if has_more else ""
+        )
+
+        shaped_chunks: list[dict[str, Any]] = []
+        remaining = bounded_chars
+        for chunk in page_chunks:
+            if not isinstance(chunk, dict) or remaining <= 0:
+                break
+            shaped = dict(chunk)
+            text = str(shaped.get("text") or "")
+            text_limit = min(remaining, 500 if response_format == "concise" else 2000)
+            shaped["text"] = truncate_text(text, text_limit)
+            remaining -= len(shaped["text"])
+            shaped_chunks.append(compact(shaped))
+
+        return compact(
+            {
+                "chunk_set_id": chunk_set_id,
+                "document_id": chunk_set.get("document_id"),
+                "extraction_id": chunk_set.get("extraction_id"),
+                "filename": chunk_set.get("filename"),
+                "total_chunks": len(all_chunks),
+                "chunks": shaped_chunks,
+                "next_cursor": next_cursor,
+                "truncated": has_more or remaining <= 0,
+            }
+        )
+
+    async def _find_status_by_field(
+        self,
+        chunk_store_container_url: str,
+        chunk_store_sas_token: str,
+        prefix: str,
+        field_name: str,
+        field_value: str,
+    ) -> dict[str, Any]:
+        """Scan status blobs to find one where ``field_name`` matches ``field_value``."""
+        status_prefix = f"{prefix}/status/"
+        continuation = ""
+        scanned = 0
+        while scanned < _MAX_RESOURCE_SEARCH_BLOBS:
+            page = await asyncio.to_thread(
+                self._list_blob_page,
+                chunk_store_container_url,
+                chunk_store_sas_token,
+                status_prefix,
+                continuation,
+                min(100, _MAX_RESOURCE_SEARCH_BLOBS - scanned),
+            )
+            scanned += len(page.names)
+            for blob_name in page.names:
+                try:
+                    record = await asyncio.to_thread(
+                        self._download_json,
+                        chunk_store_container_url,
+                        chunk_store_sas_token,
+                        blob_name,
+                    )
+                except (FileNotFoundError, ValueError):
+                    continue
+                if str(record.get(field_name) or "") == field_value:
+                    return record
+            if not page.next_token:
+                break
+            continuation = page.next_token
+
+        raise FileNotFoundError(
+            f"No status record found with {field_name}={field_value!r}; "
+            "verify the identifier or list resources first."
         )
 
     async def _analyze_pdf(
