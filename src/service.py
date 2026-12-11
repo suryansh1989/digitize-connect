@@ -20,6 +20,7 @@ from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.storage.blob import ContainerClient, ContentSettings
 
 from src.result_budget import compact, html_to_text, tabular, truncate_text
+from src.ssl_config import ssl_context
 
 ResponseFormat = Literal["concise", "detailed"]
 
@@ -73,7 +74,7 @@ class RfiIngestingService:
             "Accept": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=ssl_context()) as client:
             response = await self._request_with_retry(
                 client=client,
                 method="GET",
@@ -1055,7 +1056,7 @@ class RfiIngestingService:
         try:
             url = f"{s_endpoint}/indexes/{index}?api-version={s_api}"
             headers = {"api-key": s_key, "Accept": "application/json"}
-            async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, verify=ssl_context()) as client:
                 response = await client.get(url, headers=headers)
             if response.status_code == 200:
                 index_def = response.json()
@@ -1231,7 +1232,7 @@ class RfiIngestingService:
         total_failed = 0
         errors: list[dict[str, Any]] = []
 
-        async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=ssl_context()) as client:
             for start in range(0, len(documents), bounded_batch):
                 batch = documents[start : start + bounded_batch]
                 indexed = []
@@ -1551,7 +1552,7 @@ class RfiIngestingService:
             "client_secret": csecret,
             "scope": "https://cognitiveservices.azure.com/.default",
         }
-        async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=ssl_context()) as client:
             response = await client.post(token_url, data=data)
         if response.status_code != 200:
             detail = ""
@@ -1685,7 +1686,7 @@ class RfiIngestingService:
                 "PDF upload requires either content_base64 or signed_url."
             )
 
-        async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=ssl_context()) as client:
             response = await self._request_with_retry(
                 client=client,
                 method="POST",
