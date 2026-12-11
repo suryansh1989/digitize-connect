@@ -981,6 +981,7 @@ class RfiIngestingService:
         search_endpoint: str,
         search_api_key: str,
         entra_scope: str = "",
+        embeddings_url: str = "",
         embedding_deployment: str = "text-embedding-ada-002",
         search_index_name: str = "rfi-articles",
         embedding_api_version: str = "2024-02-01",
@@ -989,7 +990,6 @@ class RfiIngestingService:
     ) -> dict[str, Any]:
         """Validate APIM Azure OpenAI embeddings and Azure AI Search connectivity."""
         timeout = self._clamp_int(timeout_seconds, 1, 120, 30)
-        endpoint = self._normalize_endpoint(apim_endpoint)
         sub_key = self._require_non_empty(
             apim_subscription_key, "APIM subscription key is required."
         )
@@ -1022,9 +1022,8 @@ class RfiIngestingService:
         embed_check: dict[str, Any] = {}
         if token:
             try:
-                url = (
-                    f"{endpoint}/openai/deployments/{deployment}/embeddings"
-                    f"?api-version={embed_api}"
+                url = self._resolve_embeddings_url(
+                    embeddings_url, apim_endpoint, deployment, embed_api,
                 )
                 headers = {
                     "Authorization": f"Bearer {token}",
@@ -1108,6 +1107,7 @@ class RfiIngestingService:
         entra_client_secret: str,
         texts: list[str],
         entra_scope: str = "",
+        embeddings_url: str = "",
         embedding_deployment: str = "text-embedding-ada-002",
         embedding_api_version: str = "2024-02-01",
         expected_dimensions: int = 3072,
@@ -1118,7 +1118,6 @@ class RfiIngestingService:
         if not texts:
             raise ValueError("At least one text string is required for embedding.")
 
-        endpoint = self._normalize_endpoint(apim_endpoint)
         sub_key = self._require_non_empty(
             apim_subscription_key, "APIM subscription key is required.",
         )
@@ -1137,9 +1136,8 @@ class RfiIngestingService:
             scope=entra_scope,
         )
 
-        url = (
-            f"{endpoint}/openai/deployments/{deployment}/embeddings"
-            f"?api-version={api_ver}"
+        url = self._resolve_embeddings_url(
+            embeddings_url, apim_endpoint, deployment, api_ver,
         )
         headers = {
             "Authorization": f"Bearer {token}",
@@ -1301,6 +1299,7 @@ class RfiIngestingService:
         document_model_id: str = "prebuilt-layout",
         document_intelligence_api_version: str = "2024-11-30",
         entra_scope: str = "",
+        embeddings_url: str = "",
         embedding_deployment: str = "text-embedding-ada-002",
         embedding_api_version: str = "2024-02-01",
         search_index_name: str = "rfi-articles",
@@ -1411,6 +1410,7 @@ class RfiIngestingService:
             entra_client_secret=entra_client_secret,
             texts=texts,
             entra_scope=entra_scope,
+            embeddings_url=embeddings_url,
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             expected_dimensions=self._clamp_int(
@@ -1584,6 +1584,26 @@ class RfiIngestingService:
                 "Entra OAuth response did not contain an access token."
             )
         return token
+
+    def _resolve_embeddings_url(
+        self,
+        embeddings_url: str,
+        apim_endpoint: str,
+        deployment: str,
+        api_version: str,
+    ) -> str:
+        """Use full embeddings_url if provided, else construct from endpoint + deployment."""
+        if embeddings_url and embeddings_url.strip():
+            url = embeddings_url.strip().rstrip("/")
+            if "api-version" not in url:
+                sep = "&" if "?" in url else "?"
+                url = f"{url}{sep}api-version={api_version}"
+            return url
+        endpoint = self._normalize_endpoint(apim_endpoint)
+        return (
+            f"{endpoint}/openai/deployments/{deployment}/embeddings"
+            f"?api-version={api_version}"
+        )
 
     def _raise_for_embedding_response(self, response: httpx.Response) -> None:
         """Raise descriptive error for failed embedding API responses."""

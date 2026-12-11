@@ -610,6 +610,9 @@ async def test_ingestion_connection(
     entra_scope: str = Field(
         "", description="OAuth scope for APIM token; defaults to cognitiveservices if empty."
     ),
+    embeddings_url: str = Field(
+        "", description="Full APIM embeddings URL; overrides apim_endpoint + deployment construction."
+    ),
     embedding_deployment: str = Field(
         "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
     ),
@@ -634,6 +637,7 @@ async def test_ingestion_connection(
             search_endpoint=search_endpoint,
             search_api_key=_secret(search_api_key),
             entra_scope=entra_scope,
+            embeddings_url=embeddings_url,
             embedding_deployment=embedding_deployment,
             search_index_name=search_index_name,
             embedding_api_version=embedding_api_version,
@@ -680,6 +684,9 @@ async def generate_embeddings(
     entra_scope: str = Field(
         "", description="OAuth scope for APIM token; defaults to cognitiveservices if empty."
     ),
+    embeddings_url: str = Field(
+        "", description="Full APIM embeddings URL; overrides apim_endpoint + deployment construction."
+    ),
     embedding_deployment: str = Field(
         "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
     ),
@@ -701,6 +708,7 @@ async def generate_embeddings(
             entra_client_secret=_secret(entra_client_secret),
             texts=texts,
             entra_scope=entra_scope,
+            embeddings_url=embeddings_url,
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             expected_dimensions=expected_dimensions,
@@ -814,6 +822,9 @@ async def ingest_pdf(
     entra_scope: str = Field(
         "", description="OAuth scope for APIM token; defaults to cognitiveservices if empty."
     ),
+    embeddings_url: str = Field(
+        "", description="Full APIM embeddings URL; overrides apim_endpoint + deployment construction."
+    ),
     embedding_deployment: str = Field(
         "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
     ),
@@ -872,6 +883,7 @@ async def ingest_pdf(
             document_model_id=document_model_id,
             document_intelligence_api_version=document_intelligence_api_version,
             entra_scope=entra_scope,
+            embeddings_url=embeddings_url,
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             search_index_name=search_index_name,
