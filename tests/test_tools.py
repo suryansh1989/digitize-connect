@@ -70,10 +70,10 @@ def _accepted_kwargs(tool: Any, **overrides: Any) -> dict[str, Any]:
         "search_index_name": "rfi-articles",
         "embedding_api_version": "2024-02-01",
         "search_api_version": "2024-07-01",
-        "expected_dimensions": 1536,
+        "expected_dimensions": 3072,
         "embedding_batch_size": 16,
         "texts": ["test text"],
-        "documents": [{"id": "doc-1", "content": "test", "content_vector": [0.1] * 10}],
+        "documents": [{"id": "doc-1", "text": "test", "embedding": [0.1] * 10}],
         "metadata": {"project": "test"},
         "max_file_mb": 5,
         "max_poll_seconds": 5,
@@ -485,7 +485,7 @@ async def test_test_ingestion_connection_success_envelope(monkeypatch: Any) -> N
         return_value={
             "service": "rfi-ingestion-pipeline",
             "entra_auth": {"reachable": True, "token_acquired": True},
-            "embeddings": {"reachable": True, "dimensions": 1536, "model": "text-embedding-ada-002"},
+            "embeddings": {"reachable": True, "dimensions": 3072, "model": "text-embedding-3-large"},
             "search": {"reachable": True, "index_name": "rfi-articles", "field_count": 9},
             "all_ok": True,
         }
@@ -513,10 +513,10 @@ async def test_test_ingestion_connection_success_envelope(monkeypatch: Any) -> N
 async def test_generate_embeddings_success_envelope(monkeypatch: Any) -> None:
     mocked = AsyncMock(
         return_value={
-            "model": "text-embedding-ada-002",
-            "dimensions": 1536,
+            "model": "text-embedding-3-large",
+            "dimensions": 3072,
             "count": 1,
-            "embeddings": [[0.1] * 1536],
+            "embeddings": [[0.1] * 3072],
         }
     )
     monkeypatch.setattr(rfi_ingesting_mcp.service, "generate_embeddings", mocked)
@@ -526,8 +526,8 @@ async def test_generate_embeddings_success_envelope(monkeypatch: Any) -> None:
     )
 
     assert result["status"] == "success"
-    assert result["model"] == "text-embedding-ada-002"
-    assert result["dimensions"] == 1536
+    assert result["model"] == "text-embedding-3-large"
+    assert result["dimensions"] == 3072
     assert result["count"] == 1
     assert "apim-key" not in str(result)
     assert "client-secret" not in str(result)
@@ -578,8 +578,8 @@ async def test_ingest_pdf_success_envelope(monkeypatch: Any) -> None:
             "extraction_id": "ext-1",
             "chunk_set_id": "cs-1",
             "chunk_count": 5,
-            "embedding_model": "text-embedding-ada-002",
-            "embedding_dimensions": 1536,
+            "embedding_model": "text-embedding-3-large",
+            "embedding_dimensions": 3072,
             "search_index_name": "rfi-articles",
             "indexing_result": {"succeeded": 5, "failed": 0},
             "blob_storage_used": False,

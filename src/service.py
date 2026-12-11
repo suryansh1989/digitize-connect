@@ -1061,14 +1061,14 @@ class RfiIngestingService:
             if response.status_code == 200:
                 index_def = response.json()
                 fields = {f["name"]: f for f in index_def.get("fields", [])}
-                vec = fields.get("content_vector", {})
+                vec = fields.get("embedding", {})
                 search_check = compact({
                     "reachable": True,
                     "http_status": 200,
                     "index_name": index,
                     "field_count": len(fields),
-                    "has_vector_field": "content_vector" in fields,
-                    "vector_dimensions": vec.get("vectorSearchDimensions"),
+                    "has_vector_field": "embedding" in fields,
+                    "vector_dimensions": vec.get("dimensions"),
                     "fields": list(fields.keys()),
                 })
             elif response.status_code == 404:
@@ -1107,7 +1107,7 @@ class RfiIngestingService:
         texts: list[str],
         embedding_deployment: str = "text-embedding-ada-002",
         embedding_api_version: str = "2024-02-01",
-        expected_dimensions: int = 1536,
+        expected_dimensions: int = 3072,
         batch_size: int = 16,
         timeout_seconds: int = 60,
     ) -> dict[str, Any]:
@@ -1127,7 +1127,7 @@ class RfiIngestingService:
         )
         bounded_batch = self._clamp_int(batch_size, 1, 100, 16)
         timeout = self._clamp_int(timeout_seconds, 1, 300, 60)
-        expected_dims = self._clamp_int(expected_dimensions, 1, 10_000, 1536)
+        expected_dims = self._clamp_int(expected_dimensions, 1, 10_000, 3072)
 
         token = await self._get_entra_token(
             entra_tenant_id, entra_client_id, entra_client_secret, timeout,
@@ -1300,7 +1300,7 @@ class RfiIngestingService:
         embedding_api_version: str = "2024-02-01",
         search_index_name: str = "rfi-articles",
         search_api_version: str = "2024-07-01",
-        expected_dimensions: int = 1536,
+        expected_dimensions: int = 3072,
         chunk_store_container_url: str = "",
         chunk_store_sas_token: str = "",
         chunk_store_prefix: str = "rfi-digitize",
@@ -1408,7 +1408,7 @@ class RfiIngestingService:
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             expected_dimensions=self._clamp_int(
-                expected_dimensions, 1, 10_000, 1536,
+                expected_dimensions, 1, 10_000, 3072,
             ),
             batch_size=self._clamp_int(embedding_batch_size, 1, 100, 16),
             timeout_seconds=self._clamp_int(timeout, 1, 300, 60),
@@ -1417,23 +1417,22 @@ class RfiIngestingService:
 
         search_docs: list[dict[str, Any]] = []
         for i, chunk in enumerate(chunks):
+            page_num = chunk.get("page_start") or chunk.get("page_number")
+            if page_num is None:
+                raw_range = str(chunk.get("page_range", ""))
+                page_num = int(raw_range.split("-")[0]) if raw_range else 0
             search_docs.append({
                 "id": self._search_key_safe(
                     str(chunk.get("chunk_id", f"chunk-{i}"))
                 ),
-                "chunk_id": str(chunk.get("chunk_id", "")),
+                "record_type": "chunk",
                 "document_id": resolved_id,
-                "content": str(chunk.get("text", "")),
-                "content_vector": embeddings[i] if i < len(embeddings) else [],
-                "page_range": str(chunk.get("page_range", "")),
-                "heading_path": " > ".join(
-                    str(h) for h in (chunk.get("heading_path") or [])
-                ),
-                "section_heading": str(chunk.get("section_heading") or ""),
-                "filename": filename,
-                "metadata_json": json.dumps(
-                    chunk.get("metadata") or {}, default=str,
-                ),
+                "document_name": filename,
+                "section_title": str(chunk.get("section_heading") or ""),
+                "chunk_index": i,
+                "page_number": int(page_num) if page_num else 0,
+                "text": str(chunk.get("text", "")),
+                "embedding": embeddings[i] if i < len(embeddings) else [],
             })
 
         index_result = await self.index_document(

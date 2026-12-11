@@ -538,15 +538,15 @@ class TestGenerateEmbeddings:
                     entra_client_id="client",
                     entra_client_secret="secret",
                     texts=["test"],
-                    expected_dimensions=1536,
+                    expected_dimensions=3072,
                 )
 
     async def test_success(self, svc: RfiIngestingService) -> None:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
-            "data": [{"index": 0, "embedding": [0.1] * 1536}],
-            "model": "text-embedding-ada-002",
+            "data": [{"index": 0, "embedding": [0.1] * 3072}],
+            "model": "text-embedding-3-large",
         }
 
         with patch.object(svc, "_get_entra_token", return_value="token"), \
@@ -560,17 +560,17 @@ class TestGenerateEmbeddings:
                 texts=["test text"],
             )
         assert result["count"] == 1
-        assert result["dimensions"] == 1536
+        assert result["dimensions"] == 3072
         assert len(result["embeddings"]) == 1
-        assert len(result["embeddings"][0]) == 1536
+        assert len(result["embeddings"][0]) == 3072
 
     async def test_batched_success(self, svc: RfiIngestingService) -> None:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
             "data": [
-                {"index": 0, "embedding": [0.1] * 1536},
-                {"index": 1, "embedding": [0.2] * 1536},
+                {"index": 0, "embedding": [0.1] * 3072},
+                {"index": 1, "embedding": [0.2] * 3072},
             ],
             "model": "text-embedding-ada-002",
         }
@@ -623,7 +623,7 @@ class TestIndexDocument:
                 documents=[{
                     "id": "doc-1",
                     "content": "test",
-                    "content_vector": [0.1] * 10,
+                    "embedding": [0.1] * 10,
                 }],
             )
         assert result["succeeded"] == 1
@@ -677,10 +677,10 @@ class TestIngestPdf:
 
         with patch.object(svc, "_analyze_pdf", return_value=analysis), \
              patch.object(svc, "generate_embeddings", return_value={
-                 "model": "text-embedding-ada-002",
-                 "dimensions": 1536,
+                 "model": "text-embedding-3-large",
+                 "dimensions": 3072,
                  "count": 1,
-                 "embeddings": [[0.1] * 1536],
+                 "embeddings": [[0.1] * 3072],
              }), \
              patch.object(svc, "index_document", return_value={
                  "index_name": "rfi-articles",
@@ -704,7 +704,7 @@ class TestIngestPdf:
         assert result["resource_type"] == "ingested_pdf"
         assert result["document_id"]
         assert result["chunk_count"] >= 1
-        assert result["embedding_model"] == "text-embedding-ada-002"
+        assert result["embedding_model"] == "text-embedding-3-large"
         assert result["search_index_name"] == "rfi-articles"
         assert result["indexing_result"]["succeeded"] == 1
         assert result["blob_storage_used"] is False

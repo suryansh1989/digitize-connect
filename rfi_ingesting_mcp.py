@@ -680,7 +680,7 @@ async def generate_embeddings(
         "2024-02-01", description="Azure OpenAI API version."
     ),
     expected_dimensions: int = Field(
-        1536, description="Expected embedding vector dimensions; validates output."
+        3072, description="Expected embedding vector dimensions; validates output."
     ),
     batch_size: int = Field(16, description="Texts per embedding API call."),
     timeout_seconds: int = Field(60, description="HTTP timeout per request."),
@@ -816,7 +816,7 @@ async def ingest_pdf(
         "2024-07-01", description="Azure AI Search API version."
     ),
     expected_dimensions: int = Field(
-        1536, description="Expected embedding vector dimensions."
+        3072, description="Expected embedding vector dimensions."
     ),
     chunk_store_container_url: str = Field(
         "", description="Optional blob storage URL; omit to skip persistence."
