@@ -980,6 +980,7 @@ class RfiIngestingService:
         entra_client_secret: str,
         search_endpoint: str,
         search_api_key: str,
+        entra_scope: str = "",
         embedding_deployment: str = "text-embedding-ada-002",
         search_index_name: str = "rfi-articles",
         embedding_api_version: str = "2024-02-01",
@@ -1012,6 +1013,7 @@ class RfiIngestingService:
         try:
             token = await self._get_entra_token(
                 entra_tenant_id, entra_client_id, entra_client_secret, timeout,
+                scope=entra_scope,
             )
             entra_check = {"reachable": True, "token_acquired": True}
         except Exception as exc:
@@ -1105,6 +1107,7 @@ class RfiIngestingService:
         entra_client_id: str,
         entra_client_secret: str,
         texts: list[str],
+        entra_scope: str = "",
         embedding_deployment: str = "text-embedding-ada-002",
         embedding_api_version: str = "2024-02-01",
         expected_dimensions: int = 3072,
@@ -1131,6 +1134,7 @@ class RfiIngestingService:
 
         token = await self._get_entra_token(
             entra_tenant_id, entra_client_id, entra_client_secret, timeout,
+            scope=entra_scope,
         )
 
         url = (
@@ -1296,6 +1300,7 @@ class RfiIngestingService:
         pdf_upload: dict[str, Any],
         document_model_id: str = "prebuilt-layout",
         document_intelligence_api_version: str = "2024-11-30",
+        entra_scope: str = "",
         embedding_deployment: str = "text-embedding-ada-002",
         embedding_api_version: str = "2024-02-01",
         search_index_name: str = "rfi-articles",
@@ -1405,6 +1410,7 @@ class RfiIngestingService:
             entra_client_id=entra_client_id,
             entra_client_secret=entra_client_secret,
             texts=texts,
+            entra_scope=entra_scope,
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             expected_dimensions=self._clamp_int(
@@ -1533,6 +1539,7 @@ class RfiIngestingService:
         client_id: str,
         client_secret: str,
         timeout: int = 30,
+        scope: str = "",
     ) -> str:
         """Acquire Microsoft Entra OAuth token via client credentials flow."""
         tenant = self._require_non_empty(
@@ -1542,6 +1549,10 @@ class RfiIngestingService:
         csecret = self._require_non_empty(
             client_secret, "Entra client secret is required.",
         )
+        resolved_scope = (
+            scope.strip() if scope and scope.strip()
+            else "https://cognitiveservices.azure.com/.default"
+        )
         token_url = (
             f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
         )
@@ -1549,7 +1560,7 @@ class RfiIngestingService:
             "grant_type": "client_credentials",
             "client_id": cid,
             "client_secret": csecret,
-            "scope": "https://cognitiveservices.azure.com/.default",
+            "scope": resolved_scope,
         }
         async with httpx.AsyncClient(timeout=timeout, verify=ssl_context()) as client:
             response = await client.post(token_url, data=data)

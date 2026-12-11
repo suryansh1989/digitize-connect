@@ -607,6 +607,9 @@ async def test_ingestion_connection(
         description="Supplied by the platform; omit.",
         json_schema_extra=_PASSWORD_SCHEMA,
     ),
+    entra_scope: str = Field(
+        "", description="OAuth scope for APIM token; defaults to cognitiveservices if empty."
+    ),
     embedding_deployment: str = Field(
         "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
     ),
@@ -630,6 +633,7 @@ async def test_ingestion_connection(
             entra_client_secret=_secret(entra_client_secret),
             search_endpoint=search_endpoint,
             search_api_key=_secret(search_api_key),
+            entra_scope=entra_scope,
             embedding_deployment=embedding_deployment,
             search_index_name=search_index_name,
             embedding_api_version=embedding_api_version,
@@ -673,6 +677,9 @@ async def generate_embeddings(
     texts: list[str] = Field(
         ..., description="Text strings to embed."
     ),
+    entra_scope: str = Field(
+        "", description="OAuth scope for APIM token; defaults to cognitiveservices if empty."
+    ),
     embedding_deployment: str = Field(
         "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
     ),
@@ -693,6 +700,7 @@ async def generate_embeddings(
             entra_client_id=entra_client_id,
             entra_client_secret=_secret(entra_client_secret),
             texts=texts,
+            entra_scope=entra_scope,
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             expected_dimensions=expected_dimensions,
@@ -803,6 +811,9 @@ async def ingest_pdf(
     document_intelligence_api_version: str = Field(
         "2024-11-30", description="Supplied by the platform; omit."
     ),
+    entra_scope: str = Field(
+        "", description="OAuth scope for APIM token; defaults to cognitiveservices if empty."
+    ),
     embedding_deployment: str = Field(
         "text-embedding-ada-002", description="Azure OpenAI embedding deployment name."
     ),
@@ -860,6 +871,7 @@ async def ingest_pdf(
             pdf_upload=pdf_upload,
             document_model_id=document_model_id,
             document_intelligence_api_version=document_intelligence_api_version,
+            entra_scope=entra_scope,
             embedding_deployment=embedding_deployment,
             embedding_api_version=embedding_api_version,
             search_index_name=search_index_name,

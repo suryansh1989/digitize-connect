@@ -66,6 +66,7 @@ def _accepted_kwargs(tool: Any, **overrides: Any) -> dict[str, Any]:
         "entra_client_secret": SecretStr("client-secret"),
         "search_endpoint": "https://search.example.com",
         "search_api_key": SecretStr("search-key"),
+        "entra_scope": "",
         "embedding_deployment": "text-embedding-ada-002",
         "search_index_name": "rfi-articles",
         "embedding_api_version": "2024-02-01",
