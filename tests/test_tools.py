@@ -617,7 +617,7 @@ async def test_ingest_pdf_failure_envelope(monkeypatch: Any) -> None:
 
 
 async def test_all_expected_tools_registered() -> None:
-    """Verify all 14 expected tools are registered on the MCP server."""
+    """Verify all 17 expected tools are registered on the MCP server."""
     tool_names = {tool.name for tool in rfi_ingesting_mcp.mcp._tool_manager._tools.values()}
     expected = {
         "test_connection",
@@ -634,7 +634,10 @@ async def test_all_expected_tools_registered() -> None:
         "generate_embeddings",
         "index_document",
         "ingest_pdf",
+        "test_mongo_connection",
+        "list_ingested_documents",
+        "get_ingestion_status",
     }
     for name in expected:
         assert name in tool_names, f"Expected tool {name!r} not registered"
-    assert len(tool_names) == 14, f"Expected 14 tools, got {len(tool_names)}: {tool_names}"
+    assert len(tool_names) == 17, f"Expected 17 tools, got {len(tool_names)}: {tool_names}"

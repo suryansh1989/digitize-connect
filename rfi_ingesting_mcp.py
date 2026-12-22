@@ -906,3 +906,66 @@ async def ingest_pdf(
         return _success(result)
     except Exception as exc:
         return _error(exc)
+
+
+@mcp.tool(
+    name="test_mongo_connection",
+    title="Test MongoDB Connection",
+    description="Tests connectivity to the MongoDB document registry.",
+)
+async def test_mongo_connection() -> dict[str, Any]:
+    try:
+        from src.mongo import test_connection
+        result = await test_connection()
+        return _success(result)
+    except Exception as exc:
+        return _error(exc)
+
+
+@mcp.tool(
+    name="list_ingested_documents",
+    title="List Ingested Documents",
+    description="Lists documents registered in the RFI knowledge base with their ingestion status.",
+)
+async def list_ingested_documents(
+    status: str = Field("", description="Filter by status (indexed, partial, failed). Empty for all."),
+    limit: int = Field(50, description="Maximum documents to return."),
+) -> dict[str, Any]:
+    try:
+        from src.mongo import list_documents
+        docs = await list_documents(status=status, limit=limit)
+        for doc in docs:
+            for key in ("created_at", "updated_at"):
+                if key in doc and hasattr(doc[key], "isoformat"):
+                    doc[key] = doc[key].isoformat()
+        return _success({"documents": docs, "count": len(docs)})
+    except Exception as exc:
+        return _error(exc)
+
+
+@mcp.tool(
+    name="get_ingestion_status",
+    title="Get Ingestion Status",
+    description="Gets detailed ingestion status and logs for a specific document.",
+)
+async def get_ingestion_status(
+    document_id: str = Field(..., description="Document ID to look up."),
+) -> dict[str, Any]:
+    try:
+        from src.mongo import get_document, get_ingestion_logs
+        doc = await get_document(document_id)
+        logs = await get_ingestion_logs(document_id=document_id, limit=10)
+        if doc:
+            for key in ("created_at", "updated_at"):
+                if key in doc and hasattr(doc[key], "isoformat"):
+                    doc[key] = doc[key].isoformat()
+        for log_entry in logs:
+            if "created_at" in log_entry and hasattr(log_entry["created_at"], "isoformat"):
+                log_entry["created_at"] = log_entry["created_at"].isoformat()
+        return _success({
+            "document": doc,
+            "ingestion_logs": logs,
+            "found": doc is not None,
+        })
+    except Exception as exc:
+        return _error(exc)

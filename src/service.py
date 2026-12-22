@@ -19,6 +19,7 @@ import tiktoken
 from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.storage.blob import ContainerClient, ContentSettings
 
+from src.mongo import log_ingestion, register_document
 from src.result_budget import compact, html_to_text, tabular, truncate_text
 from src.ssl_config import ssl_context
 
@@ -1331,6 +1332,8 @@ class RfiIngestingService:
         if not filename.lower().endswith(".pdf"):
             raise ValueError("PDF upload must be a .pdf file.")
 
+        ingest_start = time.monotonic()
+
         resolved_id = (
             self._safe_id(document_id)
             if document_id
@@ -1513,6 +1516,31 @@ class RfiIngestingService:
                 "chunk_set_blob_key": cs_blob,
                 "status_blob_key": status_blob,
             })
+
+        try:
+            page_count = len(analysis.get("pages", []))
+            await register_document(
+                document_id=resolved_id,
+                filename=filename,
+                chunk_count=len(chunks),
+                page_count=page_count,
+                index_name=search_index_name,
+                status="indexed" if not index_result.get("failed") else "partial",
+                metadata=metadata or {},
+                embedding_model=embed_result.get("model", ""),
+                embedding_dimensions=embed_result.get("dimensions", 0),
+            )
+            await log_ingestion(
+                document_id=resolved_id,
+                filename=filename,
+                status="completed",
+                chunks_embedded=len(embeddings),
+                chunks_indexed=index_result.get("succeeded", 0),
+                duration_seconds=time.monotonic() - ingest_start,
+                metadata=metadata or {},
+            )
+        except Exception:
+            pass
 
         return compact({
             "resource_type": "ingested_pdf",
