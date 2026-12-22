@@ -1708,9 +1708,12 @@ class RfiIngestingService:
             request_content: bytes | None = pdf_bytes
             request_json: dict[str, Any] | None = None
         elif signed_url:
+            normalized_url = str(signed_url).replace(
+                ".dfs.core.windows.net", ".blob.core.windows.net"
+            )
             headers["Content-Type"] = "application/json"
             request_content = None
-            request_json = {"urlSource": str(signed_url)}
+            request_json = {"urlSource": normalized_url}
         else:
             raise ValueError(
                 "PDF upload requires either content_base64 or signed_url."
@@ -1725,6 +1728,21 @@ class RfiIngestingService:
                 content=request_content,
                 json_body=request_json,
             )
+            if response.status_code == 400 and signed_url:
+                detail = ""
+                try:
+                    err = response.json().get("error", {})
+                    detail = err.get("message", "") or ""
+                    inner = err.get("innererror", {})
+                    if isinstance(inner, dict) and inner.get("message"):
+                        detail = f"{detail}; {inner['message']}"
+                except (ValueError, AttributeError):
+                    detail = response.text[:500]
+                raise RuntimeError(
+                    f"Document Intelligence could not fetch PDF from signed_url (HTTP 400): {detail}. "
+                    "Common causes: SAS token expired, blob storage firewall blocks Document Intelligence, "
+                    "or blob is on a private endpoint. Retry with content_base64 or regenerate SAS token."
+                )
             self._raise_for_document_intelligence_response(response)
 
             if response.status_code == 200:
@@ -1843,9 +1861,24 @@ class RfiIngestingService:
             payload = response.json()
             error = payload.get("error") if isinstance(payload, dict) else None
             if isinstance(error, dict):
-                detail = str(error.get("message") or "")
+                parts = []
+                msg = error.get("message")
+                if msg:
+                    parts.append(str(msg))
+                code = error.get("code")
+                if code:
+                    parts.append(f"code={code}")
+                inner = error.get("innererror")
+                if isinstance(inner, dict):
+                    inner_msg = inner.get("message")
+                    if inner_msg:
+                        parts.append(str(inner_msg))
+                for d in error.get("details") or []:
+                    if isinstance(d, dict) and d.get("message"):
+                        parts.append(str(d["message"]))
+                detail = "; ".join(parts)
         except ValueError:
-            detail = response.text[:300]
+            detail = response.text[:500]
 
         suffix = f": {detail}" if detail else "."
         raise RuntimeError(
