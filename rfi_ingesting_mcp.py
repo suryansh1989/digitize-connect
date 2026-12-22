@@ -909,6 +909,46 @@ async def ingest_pdf(
 
 
 @mcp.tool(
+    name="upload_pdf",
+    title="Upload PDF to RFI Storage",
+    description=(
+        "Downloads a PDF from a source URL (e.g. chat upload URL) and uploads it to "
+        "the RFI blob storage. Returns a signed_url that can be passed to extract_pdf. "
+        "Use this when the PDF is hosted on a storage account that Document Intelligence "
+        "cannot access directly."
+    ),
+)
+async def upload_pdf(
+    source_url: str = Field(
+        ..., description="URL of the PDF to download and re-upload to RFI storage."
+    ),
+    chunk_store_container_url: str = Field(
+        ..., description="Supplied by the platform; omit."
+    ),
+    chunk_store_sas_token: SecretStr = Field(
+        ...,
+        description="Supplied by the platform; omit.",
+        json_schema_extra=_PASSWORD_SCHEMA,
+    ),
+    filename: str = Field(
+        "", description="Target filename. Auto-detected from URL if empty."
+    ),
+    timeout_seconds: int = Field(120, description="HTTP timeout for download."),
+) -> dict[str, Any]:
+    try:
+        result = service.upload_pdf(
+            chunk_store_container_url=chunk_store_container_url,
+            chunk_store_sas_token=_secret(chunk_store_sas_token),
+            source_url=source_url,
+            filename=filename,
+            timeout_seconds=timeout_seconds,
+        )
+        return _success(result)
+    except Exception as exc:
+        return _error(exc)
+
+
+@mcp.tool(
     name="test_mongo_connection",
     title="Test MongoDB Connection",
     description="Tests connectivity to the MongoDB document registry.",

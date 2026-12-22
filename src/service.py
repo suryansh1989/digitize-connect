@@ -2643,6 +2643,72 @@ class RfiIngestingService:
         finally:
             client.close()
 
+    def upload_pdf(
+        self,
+        chunk_store_container_url: str,
+        chunk_store_sas_token: str,
+        source_url: str,
+        filename: str = "",
+        timeout_seconds: int = 120,
+    ) -> dict[str, Any]:
+        """Download PDF from source_url and upload to RFI blob storage.
+
+        Returns a signed_url suitable for extract_pdf.
+        """
+        import re
+
+        src = self._require_non_empty(source_url, "source_url is required.")
+        container_url = self._require_non_empty(
+            chunk_store_container_url, "Blob container URL is required."
+        ).rstrip("/")
+        sas_token = self._require_non_empty(
+            chunk_store_sas_token, "Blob SAS token is required."
+        ).lstrip("?")
+        timeout = self._clamp_int(timeout_seconds, 1, 300, 120)
+
+        if not filename:
+            path = urlparse(src).path
+            filename = path.rsplit("/", 1)[-1] if "/" in path else "upload.pdf"
+        filename = re.sub(r"[^\w.\-]", "_", filename)
+
+        import httpx as _httpx
+
+        with _httpx.Client(timeout=timeout) as http:
+            resp = http.get(src)
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Failed to download PDF from source_url (HTTP {resp.status_code})."
+                )
+            pdf_bytes = resp.content
+
+        if len(pdf_bytes) < 4 or b"%PDF" not in pdf_bytes[:1024]:
+            raise ValueError("Downloaded content does not appear to be a PDF.")
+
+        blob_name = f"uploads/{filename}"
+        client = self._container_client(container_url, sas_token)
+        try:
+            blob_client = client.get_blob_client(blob_name)
+            blob_client.upload_blob(
+                pdf_bytes,
+                overwrite=True,
+                content_settings=ContentSettings(content_type="application/pdf"),
+            )
+        except AzureError as exc:
+            raise RuntimeError(
+                "Blob upload failed; verify SAS has create and write permissions."
+            ) from exc
+        finally:
+            client.close()
+
+        signed_url = f"{container_url}/{blob_name}?{sas_token}"
+
+        return compact({
+            "blob_name": blob_name,
+            "signed_url": signed_url,
+            "size_bytes": len(pdf_bytes),
+            "filename": filename,
+        })
+
     def _blob_exists(
         self,
         chunk_store_container_url: str,
