@@ -1,10 +1,28 @@
 """Entrypoint for this MCP server."""
 
+import logging
 import os
 
 from src.security.mcp_auth import build_auth_middleware
 
 from rfi_ingesting_mcp import mcp
+
+
+class _SuppressSSEWriterFilter(logging.Filter):
+    """Suppress benign 'Error in standalone SSE writer' from MCP SDK.
+
+    The MCP Python SDK logs ClosedResourceError when a client disconnects
+    before the SSE writer loop reads the next event. All requests succeed;
+    the error is a harmless race condition in streamable_http.py.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if "standalone SSE writer" in record.getMessage():
+            return False
+        return True
+
+
+logging.getLogger("mcp.server.streamable_http").addFilter(_SuppressSSEWriterFilter())
 
 # AgentOS platform authentication: every tool call must present a valid
 # platform session (`login-token` header -> Redis session -> RS256 JWT ->
